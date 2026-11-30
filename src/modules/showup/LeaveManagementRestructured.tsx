@@ -1083,10 +1083,13 @@ export const LeaveManagementRestructured: React.FC<
     );
     const empBal = leaveBalances.find((b) => b.employeeId === emp.id);
 
-    const carryForwardToEl = Math.max(
-      0,
-      Number(alMap['Carryforward Leaves']) || 0
-    );
+    const round2 = (v: number) => Math.round(Math.max(0, Number(v) || 0) * 100) / 100;
+    const carryForwardToEl = round2(alMap['Carryforward Leaves']);
+    const normalizedAlMap: Record<string, number> = {};
+    for (const [k, v] of Object.entries(alMap || {})) {
+      normalizedAlMap[k] = round2(v);
+    }
+    normalizedAlMap['Carryforward Leaves'] = carryForwardToEl;
 
     const recordId = `opening_${emp.id}`;
     const openingRecord: OpeningLeaveBalanceRecord = {
@@ -1094,12 +1097,9 @@ export const LeaveManagementRestructured: React.FC<
       employeeId: emp.id,
       employeeName: emp.name,
       employeeEcode: emp.ecode,
-      openingEL: Math.max(0, Number(elVal) || 0),
-      openingCSL: Math.max(0, Number(cslVal) || 0),
-      openingAL: {
-        ...alMap,
-        'Carryforward Leaves': carryForwardToEl,
-      },
+      openingEL: round2(elVal),
+      openingCSL: round2(cslVal),
+      openingAL: normalizedAlMap,
       effectiveDate: effDate,
       remark: rem || 'Opening Leave Balance Migration',
       addedBy: currentEmployee.name,
@@ -1121,11 +1121,12 @@ export const LeaveManagementRestructured: React.FC<
         t.id !== `tx_open_cf_el_${emp.id}`
     );
 
-    const nextElTotalAvailable =
+    const nextElTotalAvailable = round2(
       openingRecord.openingEL +
-      (empBal?.elMonthlyCredits ?? 1.5) +
-      carryForwardToEl -
-      (empBal?.elUsed ?? 0);
+        (empBal?.elMonthlyCredits ?? 1.5) +
+        carryForwardToEl -
+        (empBal?.elUsed ?? 0)
+    );
 
     const openingTransactions: LeaveTransactionEntry[] = [
       {
@@ -2416,7 +2417,7 @@ export const LeaveManagementRestructured: React.FC<
                   </label>
                   <input
                     type="number"
-                    step="0.5"
+                    step="0.01"
                     min={0}
                     required
                     value={openingElInput}
@@ -2431,7 +2432,7 @@ export const LeaveManagementRestructured: React.FC<
                   </label>
                   <input
                     type="number"
-                    step="0.5"
+                    step="0.01"
                     min={0}
                     required
                     value={openingCslInput}
@@ -2456,7 +2457,7 @@ export const LeaveManagementRestructured: React.FC<
                         </label>
                         <input
                           type="number"
-                          step="0.5"
+                          step="0.01"
                           min={0}
                           value={
                             openingAlInputs[al.code] ??
@@ -2481,7 +2482,7 @@ export const LeaveManagementRestructured: React.FC<
                     </label>
                     <input
                       type="number"
-                      step="0.5"
+                      step="0.01"
                       min={0}
                       value={openingAlInputs['Carryforward Leaves'] ?? 0}
                       onChange={(e) =>
@@ -2936,6 +2937,7 @@ export const LeaveManagementRestructured: React.FC<
               </label>
               <input
                 type="number"
+                step="0.01"
                 min={0}
                 required
                 value={alAllocInput}
