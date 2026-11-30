@@ -379,31 +379,57 @@ export const PolicyEngine = {
 
   /**
    * Statutory Indian CTC Breakdown Calculator
+   * Follows Grattitude Synergy LLP structure:
+   * - Basic: 50% of Monthly Gross
+   * - HRA: 40% of Monthly Gross
+   * - Special Allowance: 10% (balancing)
+   * - No PF (employeePf = 0, employerPf = 0)
+   * - Profession Tax (PT): ₹200/month (₹300 in February; ₹2,500/year; ₹0 for Associates)
+   * - TDS: New Tax Regime u/s 115BAC (₹75,000 Std Deduction, Sec 87A Rebate up to ₹60,000 for Taxable <= ₹12L, + 4% Education Cess)
    */
-  calculateIndianCtcStructure(annualCtc: number) {
+  calculateIndianCtcStructure(
+    annualCtc: number,
+    monthStr?: string,
+    isAssociate?: boolean
+  ) {
     const monthlyGross = Math.round(annualCtc / 12);
     const basic = Math.round(monthlyGross * 0.5);
-    const hra = Math.round(basic * 0.5);
-    const conveyance = 1600;
-    const medical = 1250;
-    const specialAllowance = Math.max(
-      0,
-      monthlyGross - (basic + hra + conveyance + medical)
-    );
+    const hra = Math.round(monthlyGross * 0.4);
+    const conveyance = 0;
+    const medical = 0;
+    const specialAllowance = Math.max(0, monthlyGross - basic - hra);
 
-    const employeePf = Math.min(1800, Math.round(basic * 0.12));
-    const employerPf = employeePf;
-    const professionalTax = 200;
+    // No PF — Only Profession Tax (PT)
+    const employeePf = 0;
+    const employerPf = 0;
+    const isFebruary = Boolean(monthStr && monthStr.endsWith('-02'));
+    const professionalTax =
+      isAssociate || monthlyGross <= 0 ? 0 : isFebruary ? 300 : 200;
+    const annualPt = isAssociate || monthlyGross <= 0 ? 0 : 2500;
 
-    let annualTax = 0;
-    if (annualCtc > 1500000) {
-      annualTax = (annualCtc - 1500000) * 0.2 + 112500;
-    } else if (annualCtc > 1000000) {
-      annualTax = (annualCtc - 1000000) * 0.15 + 37500;
-    } else if (annualCtc > 700000) {
-      annualTax = (annualCtc - 700000) * 0.1;
+    // New Tax Regime u/s 115BAC + ₹75,000 Standard Deduction + Sec 87A Rebate + 4% Education Cess
+    const stdDeduction = Math.min(75000, Math.max(0, annualCtc));
+    const taxableIncome = Math.max(0, annualCtc - annualPt - stdDeduction);
+    let slabTax = 0;
+    if (taxableIncome <= 400000) {
+      slabTax = 0;
+    } else if (taxableIncome <= 800000) {
+      slabTax = (taxableIncome - 400000) * 0.05;
+    } else if (taxableIncome <= 1200000) {
+      slabTax = 20000 + (taxableIncome - 800000) * 0.10;
+    } else if (taxableIncome <= 1600000) {
+      slabTax = 60000 + (taxableIncome - 1200000) * 0.15;
+    } else if (taxableIncome <= 2000000) {
+      slabTax = 120000 + (taxableIncome - 1600000) * 0.20;
+    } else if (taxableIncome <= 2400000) {
+      slabTax = 200000 + (taxableIncome - 2000000) * 0.25;
+    } else {
+      slabTax = 300000 + (taxableIncome - 2400000) * 0.30;
     }
-    const tdsMonthly = Math.round(annualTax / 12);
+    const rebate87A = taxableIncome <= 1200000 ? Math.min(slabTax, 60000) : 0;
+    const calculatedTax = Math.max(0, slabTax - rebate87A);
+    const totalAnnualTaxInclCess = calculatedTax + calculatedTax * 0.04;
+    const tdsMonthly = Math.round(totalAnnualTaxInclCess / 12);
 
     return {
       annualCtc,

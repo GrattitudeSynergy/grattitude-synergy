@@ -2,7 +2,7 @@
 // GRATTITUDE SYNERGY — ENTERPRISE DATA MODELS
 // ==========================================
 
-export type CorporateRole = 'Admin' | 'CEO' | 'Manager' | 'Employee' | 'Advisor';
+export type CorporateRole = 'Admin' | 'CEO' | 'Manager' | 'Employee' | 'Advisor' | 'Accounts';
 export type EmployeeStatus = 'Active' | 'Inactive' | 'On Leave' | 'Exited';
 export type AppRoute = '/perform' | '/showup' | '/connect' | '/profile' | '/employee-management';
 export type Quarter = 'Q1' | 'Q2' | 'Q3' | 'Q4';
@@ -815,5 +815,155 @@ export interface Lead {
   stageHistory: LeadStageHistory[];
   activities: LeadActivity[];
   createdAt: string;
+  updatedAt: string;
+}
+
+export interface GrattitudeAccountsAccessConfig {
+  id: string; // 'grattitude_accounts_access'
+  isActive: boolean;
+  canAccessSalarySlipGeneration: boolean;
+  canAccessStatutoryPayroll: boolean;
+  canEditSalarySlips: boolean;
+  canDownloadSalarySlips: boolean;
+  canDeleteSalarySlips: boolean;
+  canRunBulkPayroll: boolean;
+  updatedBy: string;
+  updatedAt: string;
+}
+
+// 5. Admin-Only Salary Slip Generation System (Show Up Module)
+export type TaxRegimeType = 'NEW' | 'OLD';
+
+export interface SalarySlipTdsRow {
+  gross: number;
+  exempt: number;
+  taxable: number;
+}
+
+export interface SalarySlipRevisionEntry {
+  version: number;
+  savedAt: string;
+  savedBy: string;
+  summary: string;
+  netPay: number;
+  totalEarnings: number;
+  totalDeduction: number;
+}
+
+export interface SalarySlipTaxPaidByMonth {
+  APR: number;
+  MAY: number;
+  JUN: number;
+  JUL: number;
+  AUG: number;
+  SEP: number;
+  OCT: number;
+  NOV: number;
+  DEC: number;
+  JAN: number;
+  FEB: number;
+  MAR: number;
+}
+
+export interface SalarySlipRecord {
+  id: string; // slip_<employeeId>_<financialYear>_<monthKey>
+  employeeId: string;
+  financialYear: string; // e.g. '2026-27'
+  salaryMonth: string;   // e.g. 'October'
+  salaryYear: number;    // e.g. 2026
+  monthKey: string;      // e.g. '2026-10'
+
+  // Company Header (editable)
+  companyName: string;
+  companyAddress: string;
+  payslipTitle: string; // e.g. 'Payslip for the month of October - 2026'
+
+  // Employee & Employment Details (all editable)
+  employeeName: string;
+  designation: string;
+  employeeNo: string;
+  bankName: string;
+  department: string;
+  bankAccountNo: string;
+  location: string;
+  pan: string;
+  effectiveWorkDays: number;
+  lastWorkingDate: string;
+  lop: number;
+  joiningDate: string;
+
+  // Dynamic Salary Split & Tax Configuration (all editable)
+  monthlySalaryBase: number;       // D = Monthly Salary
+  basicPercent: number;            // Default 50
+  hraPercent: number;              // Default 40
+  specialAllowancePercent: number; // Default 10
+  taxRegime: TaxRegimeType;        // 'NEW' (u/s 115BAC) | 'OLD'
+
+  // Monthly Earnings (all editable)
+  earningsBasic: number;
+  earningsHra: number;
+  earningsInternetTelephone: number;
+  earningsLta: number;
+  earningsSpecialAllowance: number;
+  earningsProfessionalEducation: number;
+  totalEarnings: number;
+
+  // Monthly Deductions (all editable)
+  deductionPf: number;
+  deductionProfTax: number; // Default 200 (300 in February)
+  deductionIncomeTax: number;
+  deductionEsic: number;
+  totalDeduction: number;
+
+  // Net Pay (editable)
+  netPay: number;
+  netPayInWords: string;
+
+  // TDS Details — Left Table (YTD / Annual Gross, Exempt, Taxable — all editable)
+  tdsBasic: SalarySlipTdsRow;
+  tdsHra: SalarySlipTdsRow;
+  tdsInternetTelephone: SalarySlipTdsRow;
+  tdsLta: SalarySlipTdsRow;
+  tdsSpecialAllowance: SalarySlipTdsRow;
+  tdsProfessionalEducation: SalarySlipTdsRow;
+  tdsVariablePay: SalarySlipTdsRow;
+
+  // Deduction Under Chapter VI-A (all editable)
+  viaLicProvisional: number;
+  viaPpfProvisional: number;
+  viaEducationLoanInterest: number;
+
+  // Income Tax Deduction — Right Table (all editable)
+  incomeAfterSec10Exemption: number;
+  annualProfessionTax: number;
+  standardDeduction: number;
+  totalViaDeduction: number;
+  taxableIncome: number;
+  rebate87A: number;
+  calculatedTax: number;           // Step 1: Calculated Tax (after 87A Rebate)
+  educationCess: number;           // Step 2: 4% of Calculated Tax
+  totalTaxIncludingCess: number;   // Step 3: Calculated Tax + Education Cess
+  taxDeductedPrevEmployer: number;
+  taxDeductedTillDate: number;     // Step 4: TDS Paid/Payable
+  balanceTaxPayable: number;       // Step 5: Total Tax Including Cess - TDS Paid/Payable
+  monthlyProjectedTax: number;
+
+  // Tax Paid Details (APR to MAR — all editable)
+  taxPaidByMonth: SalarySlipTaxPaidByMonth;
+
+  // Footer (all editable)
+  remarks: string;
+  computerGeneratedNote: string;
+  printDate: string;
+
+  // Manual Override Flags (preserves Admin manual edits to calculated fields)
+  manualOverrides: Record<string, boolean>;
+
+  // Audit & Revision History
+  version: number;
+  revisionHistory: SalarySlipRevisionEntry[];
+  createdBy: string;
+  createdAt: string;
+  updatedBy: string;
   updatedAt: string;
 }

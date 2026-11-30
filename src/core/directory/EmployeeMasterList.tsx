@@ -31,6 +31,7 @@ import { AddEmployeeModal } from './AddEmployeeModal';
 import { EmployeeFormBuilder } from './EmployeeFormBuilder';
 import { CompensationLockSettings } from './CompensationLockSettings';
 import { PerformLockSettings } from './PerformLockSettings';
+import { GrattitudeAccountsAccessControl } from './GrattitudeAccountsAccessControl';
 import { AdminGpsDashboard } from '../../modules/showup/AdminGpsDashboard';
 import { ShiftManagementPanel } from '../../modules/showup/ShiftManagementPanel';
 import { KpiAssignmentPanel } from '../../modules/perform/KpiAssignmentPanel';
@@ -53,6 +54,7 @@ export const EmployeeMasterList: React.FC<{
     | 'form-builder'
     | 'compensation-lock'
     | 'perform-lock'
+    | 'accounts-access'
   >('directory');
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [attendanceRecords, setAttendanceRecords] = useState<
@@ -225,6 +227,11 @@ export const EmployeeMasterList: React.FC<{
             label: 'Perform Module Lock Controls',
             icon: <Lock className="w-3.5 h-3.5" />,
           },
+          {
+            id: 'accounts-access',
+            label: 'Grattitude Accounts Access',
+            icon: <ShieldCheck className="w-3.5 h-3.5" />,
+          },
         ]
       : []),
   ];
@@ -255,6 +262,13 @@ export const EmployeeMasterList: React.FC<{
           </Button>
         )}
       </div>
+
+      {activeSubTab === 'accounts-access' && isAdmin && (
+        <GrattitudeAccountsAccessControl
+          currentAdmin={currentEmployee}
+          employees={employees}
+        />
+      )}
 
       {activeSubTab === 'shift-management' && isAdmin && (
         <ShiftManagementPanel

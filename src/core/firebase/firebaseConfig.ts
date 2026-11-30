@@ -110,6 +110,7 @@ const ALL_COLLECTION_NAMES = [
   'showup_holidays',
   'showup_salary_structures',
   'showup_payslips',
+  'showup_salary_slips',
   'showup_documents',
   'showup_compensation_lock',
   'connect_leads',
@@ -123,6 +124,11 @@ const RLS_PROTECTED_REQUEST_COLLECTIONS = new Set([
   'showup_leave_requests',
   'showup_wfh_requests',
   'showup_regularizations',
+]);
+
+// Strictly confidential Admin-only collections (zero read/write access for non-Admins)
+const ADMIN_ONLY_CONFIDENTIAL_COLLECTIONS = new Set([
+  'showup_salary_slips',
 ]);
 
 function normalizeDbEmpId(id?: string): string {
@@ -365,6 +371,48 @@ function isSessionUserStrictAdmin(employeesMap: Record<string, any>): boolean {
   return Boolean(viewerEmp && viewerEmp.role === 'Admin');
 }
 
+function isSessionUserAuthorizedForSalarySlips(
+  employeesMap: Record<string, any>,
+  action: 'read' | 'write' | 'delete' = 'read'
+): boolean {
+  if (isSessionUserStrictAdmin(employeesMap)) return true;
+
+  const session = getCurrentSessionUser();
+  if (!session || !session.uid) return false;
+
+  const sessionUidNorm = normalizeDbEmpId(session.uid);
+  const sessionEmailLower = (session.email || '').trim().toLowerCase();
+
+  const viewerEmp = Object.values(employeesMap || {}).find((e: any) => {
+    if (!e) return false;
+    return (
+      normalizeDbEmpId(e.id) === sessionUidNorm ||
+      normalizeDbEmpId(e.ecode) === sessionUidNorm ||
+      (sessionEmailLower && (e.email || '').trim().toLowerCase() === sessionEmailLower)
+    );
+  });
+
+  const isAccounts =
+    sessionUidNorm === 'ACC-001' ||
+    sessionEmailLower === 'accounts@grattitude.in' ||
+    viewerEmp?.role === 'Accounts';
+
+  if (!isAccounts) return false;
+
+  const appSettings = readLocalCollection<any>('app_settings');
+  const accCfg = appSettings?.grattitude_accounts_access;
+  if (accCfg) {
+    if (accCfg.isActive === false) return false;
+    if (accCfg.canAccessSalarySlipGeneration === false) return false;
+    if (action === 'write' && accCfg.canEditSalarySlips === false) return false;
+    if (action === 'delete' && accCfg.canDeleteSalarySlips !== true) return false;
+  } else if (action === 'delete') {
+    return false;
+  }
+
+  return true;
+}
+
 /**
  * Redacts all GPS location fields from an attendance record for non-Admin viewers
  * (Employees and Managers must never receive GPS coordinates at the API/database layer).
@@ -421,6 +469,13 @@ function filterCollectionByDatabaseRLS<T>(
   collectionName: string,
   items: T[]
 ): T[] {
+  if (ADMIN_ONLY_CONFIDENTIAL_COLLECTIONS.has(collectionName)) {
+    const employeesMap = readLocalCollection<any>('employees');
+    if (!isSessionUserAuthorizedForSalarySlips(employeesMap, 'read')) {
+      return [];
+    }
+    return items;
+  }
   if (collectionName === 'showup_attendance') {
     const employeesMap = readLocalCollection<any>('employees');
     const isAdminViewer = isSessionUserStrictAdmin(employeesMap);
@@ -435,8 +490,10 @@ function filterCollectionByDatabaseRLS<T>(
       const targetType = String(item?.targetType || '');
       return (
         !action.startsWith('ADMIN_GPS_') &&
+        !action.startsWith('SALARY_SLIP_') &&
         targetType !== 'AttendanceGpsLocation' &&
-        targetType !== 'AttendanceGpsDashboard'
+        targetType !== 'AttendanceGpsDashboard' &&
+        targetType !== 'SalarySlipRecord'
       );
     });
   }
@@ -1255,8 +1312,12 @@ export const FirestoreEngine = {
     const initialMap = readLocalCollection<T>(collectionName);
     callback(filterCollectionByDatabaseRLS(collectionName, Object.values(initialMap)));
 
-    // Trigger background cloud sync when subscribing to core or exit collections
-    if (collectionName === 'employees' || collectionName === 'showup_exit_requests') {
+    // Trigger background cloud sync when subscribing to core, exit, or salary slip collections
+    if (
+      collectionName === 'employees' ||
+      collectionName === 'showup_exit_requests' ||
+      collectionName === 'showup_salary_slips'
+    ) {
       void pullCloudEventLog();
     }
 
@@ -1291,6 +1352,12 @@ export const FirestoreEngine = {
   },
 
   async getCollection<T extends { id: string }>(collectionName: string): Promise<T[]> {
+    if (ADMIN_ONLY_CONFIDENTIAL_COLLECTIONS.has(collectionName)) {
+      const empMap = readLocalCollection<any>('employees');
+      if (!isSessionUserAuthorizedForSalarySlips(empMap, 'read')) {
+        return [];
+      }
+    }
     if (RLS_PROTECTED_REQUEST_COLLECTIONS.has(collectionName)) {
       migrateExistingLeaveAndRegularizationPermissions();
     }
@@ -1320,6 +1387,12 @@ export const FirestoreEngine = {
     collectionName: string,
     docId: string
   ): Promise<T | null> {
+    if (ADMIN_ONLY_CONFIDENTIAL_COLLECTIONS.has(collectionName)) {
+      const empMap = readLocalCollection<any>('employees');
+      if (!isSessionUserAuthorizedForSalarySlips(empMap, 'read')) {
+        return null;
+      }
+    }
     if (RLS_PROTECTED_REQUEST_COLLECTIONS.has(collectionName)) {
       migrateExistingLeaveAndRegularizationPermissions();
     }
@@ -1382,6 +1455,18 @@ export const FirestoreEngine = {
       fullDoc = mergeAttendanceGpsLocations(map[docId], fullDoc);
     }
 
+    if (ADMIN_ONLY_CONFIDENTIAL_COLLECTIONS.has(collectionName)) {
+      const empMap = readLocalCollection<any>('employees');
+      if (
+        !options?.skipCloudPush &&
+        !isSessionUserAuthorizedForSalarySlips(empMap, 'write')
+      ) {
+        throw new Error(
+          'Database Access Denied: Salary slip data is restricted to Admin and authorized Grattitude Accounts.'
+        );
+      }
+    }
+
     if (RLS_PROTECTED_REQUEST_COLLECTIONS.has(collectionName)) {
       const empMap = readLocalCollection<any>('employees');
       fullDoc = retrofitAndSanitizeRequestRecord(fullDoc, empMap);
@@ -1414,6 +1499,18 @@ export const FirestoreEngine = {
   ): Promise<void> {
     const map = readLocalCollection<T>(collectionName);
     const existingDoc = map[docId];
+
+    if (ADMIN_ONLY_CONFIDENTIAL_COLLECTIONS.has(collectionName)) {
+      const empMap = readLocalCollection<any>('employees');
+      if (
+        !options?.skipCloudPush &&
+        !isSessionUserAuthorizedForSalarySlips(empMap, 'write')
+      ) {
+        throw new Error(
+          'Database Access Denied: Only Admin or authorized Grattitude Accounts can update salary slips.'
+        );
+      }
+    }
 
     if (RLS_PROTECTED_REQUEST_COLLECTIONS.has(collectionName) && existingDoc) {
       const empMap = readLocalCollection<any>('employees');
@@ -1449,6 +1546,14 @@ export const FirestoreEngine = {
   },
 
   async deleteDocument(collectionName: string, docId: string): Promise<void> {
+    if (ADMIN_ONLY_CONFIDENTIAL_COLLECTIONS.has(collectionName)) {
+      const empMap = readLocalCollection<any>('employees');
+      if (!isSessionUserAuthorizedForSalarySlips(empMap, 'delete')) {
+        throw new Error(
+          'Database Access Denied: Deleting salary slips requires Admin approval or delete permission.'
+        );
+      }
+    }
     const deletedDocs = getDeletedDocsMap();
     deletedDocs[`${collectionName}:${docId}`] = true;
     saveDeletedDocsMap(deletedDocs);

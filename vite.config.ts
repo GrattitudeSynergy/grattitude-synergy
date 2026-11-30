@@ -24,6 +24,74 @@ function createCentralDatabaseSyncPlugin(): Plugin {
   const dbFilePath = path.resolve(process.cwd(), 'central-cloud-db.json');
   const sseClients = new Set<ServerResponse>();
   const rlsProtectedCollections = new Set(['showup_leave_requests', 'showup_regularizations']);
+  const adminOnlyCollections = new Set(['showup_salary_slips']);
+
+  const isCallerStrictAdmin = (
+    callerUid: string,
+    callerEmail: string,
+    employeesMap: Record<string, any>
+  ): boolean => {
+    if (!callerUid && !callerEmail) return false;
+    const callerUidNorm = normalizeEmpId(callerUid);
+    const callerEmailLower = (callerEmail || '').trim().toLowerCase();
+    if (
+      callerUidNorm === 'EMP-001' ||
+      callerEmailLower === 'grattitudesynergyllp@gmail.com'
+    ) {
+      return true;
+    }
+    const viewerEmp = Object.values(employeesMap || {}).find((e: any) => {
+      if (!e) return false;
+      return (
+        (callerUidNorm &&
+          (normalizeEmpId(e.id) === callerUidNorm ||
+            normalizeEmpId(e.ecode) === callerUidNorm)) ||
+        (callerEmailLower && (e.email || '').trim().toLowerCase() === callerEmailLower)
+      );
+    });
+    return Boolean(viewerEmp && viewerEmp.role === 'Admin');
+  };
+
+  const canCallerAccessSalarySlips = (
+    callerUid: string,
+    callerEmail: string,
+    state: CentralDatabaseState,
+    action: 'read' | 'write' | 'delete' = 'read'
+  ): boolean => {
+    const employeesMap = state.collections?.employees || {};
+    if (isCallerStrictAdmin(callerUid, callerEmail, employeesMap)) return true;
+    if (!callerUid && !callerEmail) return false;
+
+    const callerUidNorm = normalizeEmpId(callerUid);
+    const callerEmailLower = (callerEmail || '').trim().toLowerCase();
+    const viewerEmp = Object.values(employeesMap).find((e: any) => {
+      if (!e) return false;
+      return (
+        (callerUidNorm &&
+          (normalizeEmpId(e.id) === callerUidNorm ||
+            normalizeEmpId(e.ecode) === callerUidNorm)) ||
+        (callerEmailLower && (e.email || '').trim().toLowerCase() === callerEmailLower)
+      );
+    });
+
+    const isAccounts =
+      callerUidNorm === 'ACC-001' ||
+      callerEmailLower === 'accounts@grattitude.in' ||
+      viewerEmp?.role === 'Accounts';
+    if (!isAccounts) return false;
+
+    const accCfg = state.collections?.app_settings?.grattitude_accounts_access;
+    if (accCfg) {
+      if (accCfg.isActive === false) return false;
+      if (accCfg.canAccessSalarySlipGeneration === false) return false;
+      if (action === 'write' && accCfg.canEditSalarySlips === false) return false;
+      if (action === 'delete' && accCfg.canDeleteSalarySlips !== true) return false;
+    } else if (action === 'delete') {
+      return false;
+    }
+
+    return true;
+  };
 
   const normalizeEmpId = (id?: string): string =>
     (id || '').trim().toUpperCase().replace(/^#/, '');
@@ -146,6 +214,7 @@ function createCentralDatabaseSyncPlugin(): Plugin {
           ...state.collections,
           showup_leave_requests: {},
           showup_regularizations: {},
+          showup_salary_slips: {},
         },
       };
     }
@@ -161,6 +230,12 @@ function createCentralDatabaseSyncPlugin(): Plugin {
         }
       }
       scopedCollections[colName] = filteredCol;
+    }
+
+    if (!canCallerAccessSalarySlips(callerUid, callerEmail, state, 'read')) {
+      for (const colName of adminOnlyCollections) {
+        scopedCollections[colName] = {};
+      }
     }
 
     return {
@@ -347,6 +422,26 @@ function createCentralDatabaseSyncPlugin(): Plugin {
           const body = await readJsonBody(req);
           const { action, collectionName, docId, data } = body;
           const state = loadDb();
+
+          if (
+            adminOnlyCollections.has(collectionName) &&
+            !canCallerAccessSalarySlips(
+              callerUid,
+              callerEmail,
+              state,
+              action === 'delete' ? 'delete' : 'write'
+            )
+          ) {
+            res.statusCode = 403;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(
+              JSON.stringify({
+                error:
+                  'Forbidden: Only authorized Admin or permitted Grattitude Accounts can access or modify salary slips.',
+              })
+            );
+            return;
+          }
 
           if (!state.collections[collectionName]) {
             state.collections[collectionName] = {};

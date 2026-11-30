@@ -10,8 +10,10 @@
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.0.9",
+    "docx": "^9.16.1",
     "firebase": "^11.4.0",
     "framer-motion": "^12.4.7",
+    "jspdf": "^4.2.1",
     "lucide-react": "^0.477.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",

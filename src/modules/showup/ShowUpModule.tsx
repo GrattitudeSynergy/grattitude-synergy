@@ -18,6 +18,7 @@ import {
   Users,
   Cake,
   LogOut,
+  FileText,
 } from 'lucide-react';
 import {
   Card,
@@ -33,7 +34,10 @@ import { FirestoreEngine } from '../../core/firebase/firebaseConfig';
 import { PermissionsService } from '../../core/services/permissionsService';
 import { AuditService } from '../../core/services/auditService';
 import { NotificationService } from '../../core/services/notificationService';
-import { SEED_SHOWUP_POLICY } from '../../core/seedData';
+import {
+  SEED_SHOWUP_POLICY,
+  SEED_GRATTITUDE_ACCOUNTS_ACCESS,
+} from '../../core/seedData';
 import { PolicyEngine } from './policyEngine';
 import { PunchWidget } from './PunchWidget';
 import { AttendanceCalendar } from './AttendanceCalendar';
@@ -45,6 +49,7 @@ import { ShiftManagementPanel } from './ShiftManagementPanel';
 import { LeaveManagementRestructured } from './LeaveManagementRestructured';
 import { EmployeeExitWorkflow } from './EmployeeExitWorkflow';
 import { EmployeeEventsCalendar } from './EmployeeEventsCalendar';
+import { AdminSalarySlipGenerator } from './AdminSalarySlipGenerator';
 import type {
   Employee,
   ShowupAttendanceRecord,
@@ -57,6 +62,7 @@ import type {
   ShowupPayslip,
   ShowupDocument,
   CompensationLockConfig,
+  GrattitudeAccountsAccessConfig,
   LeaveType,
 } from '../../core/types';
 
@@ -74,12 +80,15 @@ export const ShowUpModule: React.FC<{
     | 'exit-workflow'
     | 'regularization'
     | 'payroll'
+    | 'salary-slip-generation'
     | 'vault'
     | 'policy-admin'
     | 'gps-admin'
   >(() =>
     PermissionsService.isAdmin(currentEmployee)
       ? 'who-is-in-office'
+      : PermissionsService.isAccountsProfile(currentEmployee)
+      ? 'salary-slip-generation'
       : 'attendance'
   );
 
@@ -100,6 +109,8 @@ export const ShowUpModule: React.FC<{
   const [lockConfig, setLockConfig] = useState<CompensationLockConfig | null>(
     null
   );
+  const [accountsAccess, setAccountsAccess] =
+    useState<GrattitudeAccountsAccessConfig>(SEED_GRATTITUDE_ACCOUNTS_ACCESS);
 
   // Leave Request Form
   const [leaveModalOpen, setLeaveModalOpen] = useState(false);
@@ -187,6 +198,15 @@ export const ShowUpModule: React.FC<{
         if (found) setLockConfig(found);
       }
     );
+    const u12 = FirestoreEngine.subscribeCollection<any>(
+      'app_settings',
+      (items) => {
+        const found = items.find((i) => i.id === 'grattitude_accounts_access');
+        if (found) {
+          setAccountsAccess({ ...SEED_GRATTITUDE_ACCOUNTS_ACCESS, ...found });
+        }
+      }
+    );
     return () => {
       u1();
       u2();
@@ -199,12 +219,50 @@ export const ShowUpModule: React.FC<{
       u9();
       u10();
       u11();
+      u12();
     };
   }, []);
 
   const isAdmin = PermissionsService.isAdmin(currentEmployee);
   const isCEO = PermissionsService.isCEO(currentEmployee);
   const isManager = PermissionsService.isManager(currentEmployee);
+  const isAccountsProfile = PermissionsService.isAccountsProfile(currentEmployee);
+  const canAccessSalarySlips = PermissionsService.canAccessSalarySlipGeneration(
+    currentEmployee,
+    accountsAccess
+  );
+  const canManagePayroll = PermissionsService.canAccessStatutoryPayrollManager(
+    currentEmployee,
+    accountsAccess
+  );
+  const canRunBulkPayroll =
+    isAdmin || isCEO || (isAccountsProfile && accountsAccess.canRunBulkPayroll);
+
+  useEffect(() => {
+    if (!isAccountsProfile) return;
+    if (
+      activeTab === 'salary-slip-generation' &&
+      !accountsAccess.canAccessSalarySlipGeneration &&
+      accountsAccess.canAccessStatutoryPayroll
+    ) {
+      setActiveTab('payroll');
+    } else if (
+      activeTab === 'payroll' &&
+      !accountsAccess.canAccessStatutoryPayroll &&
+      accountsAccess.canAccessSalarySlipGeneration
+    ) {
+      setActiveTab('salary-slip-generation');
+    } else if (
+      activeTab !== 'salary-slip-generation' &&
+      activeTab !== 'payroll'
+    ) {
+      setActiveTab(
+        accountsAccess.canAccessSalarySlipGeneration
+          ? 'salary-slip-generation'
+          : 'payroll'
+      );
+    }
+  }, [isAccountsProfile, accountsAccess, activeTab]);
 
   const todayStr = new Date().toISOString().slice(0, 10);
   const myAttendance = attendance.filter(
@@ -565,7 +623,11 @@ export const ShowUpModule: React.FC<{
   const handleSaveSalaryStructure = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!ctcModalEmp) return;
-    const calc = PolicyEngine.calculateIndianCtcStructure(annualCtcInput);
+    const calc = PolicyEngine.calculateIndianCtcStructure(
+      annualCtcInput,
+      payrollMonth,
+      ctcModalEmp.isAssociate
+    );
     const struct: ShowupSalaryStructure = {
       id: ctcModalEmp.id,
       employeeId: ctcModalEmp.id,
@@ -584,36 +646,41 @@ export const ShowUpModule: React.FC<{
       actor: currentEmployee,
       targetId: ctcModalEmp.id,
       targetType: 'ShowupSalaryStructure',
-      details: `Configured Indian CTC structure for ${ctcModalEmp.name} (${ctcModalEmp.ecode}): Annual CTC ₹${annualCtcInput.toLocaleString('en-IN')}.`,
+      details: `Configured Indian CTC structure for ${ctcModalEmp.name} (${ctcModalEmp.ecode}): Annual CTC ₹${annualCtcInput.toLocaleString('en-IN')} (Basic 50%, HRA 40%, Special 10%, No PF, PT only).`,
     });
     showToast(
       'success',
       'Indian CTC Structure Saved',
-      `Monthly Gross ₹${calc.monthlyGross.toLocaleString('en-IN')} configured for ${ctcModalEmp.name}.`
+      `Monthly Gross ₹${calc.monthlyGross.toLocaleString('en-IN')} configured for ${ctcModalEmp.name} (No PF, PT ₹${calc.professionalTax}).`
     );
     setCtcModalEmp(null);
   };
 
   const handleBulkGeneratePayroll = async () => {
-    for (const emp of employees) {
-      let struct = salaryStructures.find((s) => s.employeeId === emp.id);
-      if (!struct) {
-        const defaultAnnual = emp.level >= 4 ? 2400000 : emp.level === 0 ? 360000 : 1200000;
-        const calc = PolicyEngine.calculateIndianCtcStructure(defaultAnnual);
-        struct = {
-          id: emp.id,
-          employeeId: emp.id,
-          employeeName: emp.name,
-          employeeEcode: emp.ecode,
-          ...calc,
-          updatedAt: new Date().toISOString(),
-        };
-        await FirestoreEngine.setDocument(
-          'showup_salary_structures',
-          struct.id,
-          struct
-        );
-      }
+    const payrollEmployees = employees.filter((emp) => emp.id !== 'ACC-001');
+    for (const emp of payrollEmployees) {
+      const existingStruct = salaryStructures.find((s) => s.employeeId === emp.id);
+      const annualCtc =
+        existingStruct?.annualCtc ??
+        (emp.level >= 4 ? 2400000 : emp.level === 0 ? 360000 : 1200000);
+      const calc = PolicyEngine.calculateIndianCtcStructure(
+        annualCtc,
+        payrollMonth,
+        emp.isAssociate
+      );
+      const struct: ShowupSalaryStructure = {
+        id: emp.id,
+        employeeId: emp.id,
+        employeeName: emp.name,
+        employeeEcode: emp.ecode,
+        ...calc,
+        updatedAt: new Date().toISOString(),
+      };
+      await FirestoreEngine.setDocument(
+        'showup_salary_structures',
+        struct.id,
+        struct
+      );
 
       // Compute LWP & Late leave deductions
       const empBal = leaveBalances.find((b) => b.employeeId === emp.id);
@@ -631,8 +698,8 @@ export const ShowUpModule: React.FC<{
       const totalUnpaidDays = empLwpLeaves + lateDeductionDays;
       const perDayPay = struct.monthlyGross / 30;
       const lwpDeduction = Math.round(totalUnpaidDays * perDayPay);
+      // No PF — Only PT, TDS, and LWP
       const totalDeductions =
-        struct.employeePf +
         struct.professionalTax +
         struct.tdsMonthly +
         lwpDeduction;
@@ -747,7 +814,28 @@ export const ShowUpModule: React.FC<{
     (d) => isAdmin || d.employeeId === currentEmployee.id
   ).length;
 
-  const tabs = [
+  const tabs = isAccountsProfile
+    ? [
+        ...(accountsAccess.canAccessSalarySlipGeneration
+          ? [
+              {
+                id: 'salary-slip-generation',
+                label: 'Salary Slip Generation',
+                icon: <FileText className="w-3.5 h-3.5" />,
+              },
+            ]
+          : []),
+        ...(accountsAccess.canAccessStatutoryPayroll
+          ? [
+              {
+                id: 'payroll',
+                label: 'Statutory Indian CTC Payroll',
+                icon: <IndianRupee className="w-3.5 h-3.5" />,
+              },
+            ]
+          : []),
+      ]
+    : [
     ...(isAdmin
       ? [
           {
@@ -799,6 +887,15 @@ export const ShowUpModule: React.FC<{
       label: 'Statutory Indian CTC Payroll',
       icon: <IndianRupee className="w-3.5 h-3.5" />,
     },
+    ...(isAdmin
+      ? [
+          {
+            id: 'salary-slip-generation',
+            label: 'Salary Slip Generation',
+            icon: <FileText className="w-3.5 h-3.5" />,
+          },
+        ]
+      : []),
     {
       id: 'vault',
       label: 'Document Vault',
@@ -820,6 +917,31 @@ export const ShowUpModule: React.FC<{
         ]
       : []),
   ];
+
+  if (
+    isAccountsProfile &&
+    (!accountsAccess.isActive ||
+      (!accountsAccess.canAccessSalarySlipGeneration &&
+        !accountsAccess.canAccessStatutoryPayroll))
+  ) {
+    return (
+      <Card
+        title="Grattitude Accounts — Access Suspended by Admin"
+        subtitle="Your account permissions are managed centrally by Corporate Super Admin."
+      >
+        <div className="p-6 bg-amber-50 border border-amber-200 rounded-xl flex items-start gap-3">
+          <Lock className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+          <div className="text-xs text-amber-900 space-y-1">
+            <div className="font-bold text-sm">Payroll &amp; Salary Slip Access Disabled</div>
+            <p>
+              Corporate Super Admin has currently disabled access for the{' '}
+              <strong>Grattitude Accounts</strong> profile. Please contact Admin to re-enable access.
+            </p>
+          </div>
+        </div>
+      </Card>
+    );
+  }
 
   return (
     <div className="space-y-5">
@@ -866,6 +988,16 @@ export const ShowUpModule: React.FC<{
           currentAdmin={currentEmployee}
           employees={employees}
           policy={policy}
+        />
+      )}
+
+      {/* TAB 0D: SALARY SLIP GENERATION (ADMIN & AUTHORIZED GRATTITUDE ACCOUNTS) */}
+      {activeTab === 'salary-slip-generation' && canAccessSalarySlips && (
+        <AdminSalarySlipGenerator
+          currentAdmin={currentEmployee}
+          employees={employees}
+          salaryStructures={salaryStructures}
+          accountsAccess={accountsAccess}
         />
       )}
 
@@ -1103,10 +1235,10 @@ export const ShowUpModule: React.FC<{
             </Card>
           ) : (
             <>
-              {(isAdmin || isCEO) && (
+              {canManagePayroll && (
                 <Card
-                  title="Bulk Statutory Indian CTC Payroll Generator (Admin / CEO)"
-                  subtitle="Basic (50% Gross), HRA (50% Basic), Conveyance (₹1,600), Medical (₹1,250), Special Allowance, PF (12% Basic), PT (₹200), TDS, and LWP deductions."
+                  title="Bulk Statutory Indian CTC Payroll Generator (Admin / CEO / Grattitude Accounts)"
+                  subtitle="Basic (50% Gross), HRA (40% Gross), Special Allowance (10%), No PF — Profession Tax (PT: ₹200/mo, ₹300 in Feb), New Regime TDS (u/s 115BAC + 4% Cess), and LWP deductions."
                   action={
                     <div className="flex items-center gap-2">
                       <input
@@ -1115,14 +1247,16 @@ export const ShowUpModule: React.FC<{
                         onChange={(e) => setPayrollMonth(e.target.value)}
                         className="px-3 py-1.5 text-xs font-mono border border-neutral-300 rounded-lg"
                       />
-                      <Button
-                        variant="primary"
-                        size="sm"
-                        icon={<Zap className="w-4 h-4" />}
-                        onClick={handleBulkGeneratePayroll}
-                      >
-                        Run Bulk Payroll ({payrollMonth})
-                      </Button>
+                      {canRunBulkPayroll && (
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          icon={<Zap className="w-4 h-4" />}
+                          onClick={handleBulkGeneratePayroll}
+                        >
+                          Run Bulk Payroll ({payrollMonth})
+                        </Button>
+                      )}
                     </div>
                   }
                 >
@@ -1132,25 +1266,31 @@ export const ShowUpModule: React.FC<{
                       'Annual CTC',
                       'Monthly Gross',
                       'Basic (50%)',
-                      'HRA (50% Basic)',
-                      'Conveyance / Medical',
-                      'Special Allowance',
+                      'HRA (40%)',
+                      'Special Allowance (10%)',
+                      'Less: PT',
+                      'Monthly Net (Pre-TDS)',
                       'Configure CTC',
                     ]}
                   >
-                    {employees.map((emp) => {
+                    {employees
+                      .filter((emp) => emp.id !== 'ACC-001')
+                      .map((emp) => {
                       const struct = salaryStructures.find(
                         (s) => s.employeeId === emp.id
                       );
-                      const calc =
-                        struct ||
-                        PolicyEngine.calculateIndianCtcStructure(
-                          emp.level >= 4
-                            ? 2400000
-                            : emp.level === 0
-                            ? 360000
-                            : 1200000
-                        );
+                      const annualCtc =
+                        struct?.annualCtc ??
+                        (emp.level >= 4
+                          ? 2400000
+                          : emp.level === 0
+                          ? 360000
+                          : 1200000);
+                      const calc = PolicyEngine.calculateIndianCtcStructure(
+                        annualCtc,
+                        payrollMonth,
+                        emp.isAssociate
+                      );
                       return (
                         <tr key={emp.id}>
                           <td className="px-4 py-2.5 text-xs font-bold">
@@ -1169,22 +1309,29 @@ export const ShowUpModule: React.FC<{
                             ₹{calc.hra.toLocaleString('en-IN')}
                           </td>
                           <td className="px-4 py-2.5 text-xs font-mono">
-                            ₹{calc.conveyance} / ₹{calc.medical}
-                          </td>
-                          <td className="px-4 py-2.5 text-xs font-mono">
                             ₹{calc.specialAllowance.toLocaleString('en-IN')}
                           </td>
+                          <td className="px-4 py-2.5 text-xs font-mono text-rose-700">
+                            ₹{calc.professionalTax.toLocaleString('en-IN')}
+                          </td>
+                          <td className="px-4 py-2.5 text-xs font-mono font-bold text-emerald-700">
+                            ₹{(calc.monthlyGross - calc.professionalTax).toLocaleString('en-IN')}
+                          </td>
                           <td className="px-4 py-2.5">
-                            <Button
-                              size="xs"
-                              variant="outline"
-                              onClick={() => {
-                                setCtcModalEmp(emp);
-                                setAnnualCtcInput(calc.annualCtc);
-                              }}
-                            >
-                              Edit CTC
-                            </Button>
+                            {canRunBulkPayroll ? (
+                              <Button
+                                size="xs"
+                                variant="outline"
+                                onClick={() => {
+                                  setCtcModalEmp(emp);
+                                  setAnnualCtcInput(calc.annualCtc);
+                                }}
+                              >
+                                Edit CTC
+                              </Button>
+                            ) : (
+                              <span className="text-[11px] text-neutral-400">View Only</span>
+                            )}
                           </td>
                         </tr>
                       );
@@ -1199,7 +1346,7 @@ export const ShowUpModule: React.FC<{
                 subtitle="View and print itemized statutory Indian payslips with net pay in words."
               >
                 {payslips.filter(
-                  (p) => isAdmin || isCEO || p.employeeId === currentEmployee.id
+                  (p) => canManagePayroll || p.employeeId === currentEmployee.id
                 ).length === 0 ? (
                   <EmptyState
                     title="No Payslips Generated Yet"
@@ -1212,7 +1359,7 @@ export const ShowUpModule: React.FC<{
                       'Employee',
                       'Paid Days',
                       'Gross Earnings',
-                      'Total Deductions (PF+PT+TDS+LWP)',
+                      'Total Deductions (PT+TDS+LWP)',
                       'Net Pay (₹)',
                       'Printable Payslip',
                     ]}
@@ -1220,8 +1367,7 @@ export const ShowUpModule: React.FC<{
                     {payslips
                       .filter(
                         (p) =>
-                          isAdmin ||
-                          isCEO ||
+                          canManagePayroll ||
                           p.employeeId === currentEmployee.id
                       )
                       .map((p) => (
@@ -1971,8 +2117,11 @@ export const ShowUpModule: React.FC<{
             </div>
 
             {(() => {
-              const preview =
-                PolicyEngine.calculateIndianCtcStructure(annualCtcInput);
+              const preview = PolicyEngine.calculateIndianCtcStructure(
+                annualCtcInput,
+                payrollMonth,
+                ctcModalEmp.isAssociate
+              );
               return (
                 <div className="p-3.5 bg-neutral-50 border border-neutral-200 rounded-xl text-xs space-y-1.5 font-mono">
                   <div className="flex justify-between font-bold text-neutral-900">
@@ -1984,34 +2133,34 @@ export const ShowUpModule: React.FC<{
                     <span>₹{preview.basic.toLocaleString('en-IN')}</span>
                   </div>
                   <div className="flex justify-between">
-                    <span>HRA (50% of Basic):</span>
+                    <span>HRA (40% of Gross):</span>
                     <span>₹{preview.hra.toLocaleString('en-IN')}</span>
                   </div>
                   <div className="flex justify-between">
-                    <span>Conveyance (Fixed):</span>
-                    <span>₹{preview.conveyance.toLocaleString('en-IN')}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span>Medical (Fixed):</span>
-                    <span>₹{preview.medical.toLocaleString('en-IN')}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span>Special Allowance:</span>
+                    <span>Special Allowance (10%):</span>
                     <span>
                       ₹{preview.specialAllowance.toLocaleString('en-IN')}
                     </span>
                   </div>
                   <div className="flex justify-between text-rose-700 pt-1 border-t border-neutral-200">
-                    <span>Employee & Employer PF (12% Basic):</span>
-                    <span>₹{preview.employeePf.toLocaleString('en-IN')}</span>
-                  </div>
-                  <div className="flex justify-between text-rose-700">
-                    <span>Professional Tax (PT):</span>
+                    <span>Professional Tax (PT — ₹200 / ₹300 Feb):</span>
                     <span>₹{preview.professionalTax}</span>
                   </div>
                   <div className="flex justify-between text-rose-700">
-                    <span>Estimated Monthly TDS:</span>
+                    <span>Estimated Monthly TDS (New Regime + 4% Cess):</span>
                     <span>₹{preview.tdsMonthly.toLocaleString('en-IN')}</span>
+                  </div>
+                  <div className="flex justify-between font-bold text-emerald-700 pt-1 border-t border-neutral-200">
+                    <span>Net Monthly (After PT &amp; TDS):</span>
+                    <span>
+                      ₹
+                      {Math.max(
+                        0,
+                        preview.monthlyGross -
+                          preview.professionalTax -
+                          preview.tdsMonthly
+                      ).toLocaleString('en-IN')}
+                    </span>
                   </div>
                 </div>
               );
@@ -2096,25 +2245,13 @@ export const ShowUpModule: React.FC<{
                   </span>
                 </div>
                 <div className="flex justify-between">
-                  <span>House Rent Allowance (50% Basic)</span>
+                  <span>House Rent Allowance (40% Gross)</span>
                   <span className="font-mono font-bold">
                     ₹{viewingPayslip.hra.toLocaleString('en-IN')}
                   </span>
                 </div>
                 <div className="flex justify-between">
-                  <span>Conveyance Allowance (Fixed)</span>
-                  <span className="font-mono font-bold">
-                    ₹{viewingPayslip.conveyance.toLocaleString('en-IN')}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span>Medical Allowance (Fixed)</span>
-                  <span className="font-mono font-bold">
-                    ₹{viewingPayslip.medical.toLocaleString('en-IN')}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span>Special Allowance (Balancing)</span>
+                  <span>Special Allowance (10% Balancing)</span>
                   <span className="font-mono font-bold">
                     ₹{viewingPayslip.specialAllowance.toLocaleString('en-IN')}
                   </span>
@@ -2131,12 +2268,6 @@ export const ShowUpModule: React.FC<{
               <div className="p-4 border border-neutral-200 rounded-xl space-y-2 text-xs">
                 <div className="font-bold uppercase text-rose-800 border-b border-neutral-200 pb-1.5">
                   Statutory & Leave Deductions (₹ INR)
-                </div>
-                <div className="flex justify-between">
-                  <span>Employee Provident Fund (12% Basic)</span>
-                  <span className="font-mono font-bold">
-                    ₹{viewingPayslip.employeePf.toLocaleString('en-IN')}
-                  </span>
                 </div>
                 <div className="flex justify-between">
                   <span>Professional Tax (PT)</span>

@@ -3,6 +3,7 @@ import type {
   AppRoute,
   CompensationLockConfig,
   PerformLockConfig,
+  GrattitudeAccountsAccessConfig,
 } from '../types';
 
 // ============================================================================
@@ -17,8 +18,51 @@ export const PermissionsService = {
    * - The "Connect (CRM)" module is completely hidden if `hasCrmAccess` is false.
    * - Employee Management is visible to Admin, CEO, Manager, and Advisor (with role-scoped permissions).
    */
+  isAccountsProfile(employee: Employee | null): boolean {
+    if (!employee) return false;
+    return employee.role === 'Accounts' || employee.id === 'ACC-001';
+  },
+
+  getDefaultRoute(employee: Employee | null): AppRoute {
+    if (this.isAccountsProfile(employee)) return '/showup';
+    return '/perform';
+  },
+
+  canAccessSalarySlipGeneration(
+    employee: Employee | null,
+    accountsAccess?: GrattitudeAccountsAccessConfig | null
+  ): boolean {
+    if (!employee) return false;
+    if (this.isAdmin(employee)) return true;
+    if (this.isAccountsProfile(employee)) {
+      if (accountsAccess && !accountsAccess.isActive) return false;
+      if (accountsAccess && !accountsAccess.canAccessSalarySlipGeneration) return false;
+      return true;
+    }
+    return false;
+  },
+
+  canAccessStatutoryPayrollManager(
+    employee: Employee | null,
+    accountsAccess?: GrattitudeAccountsAccessConfig | null
+  ): boolean {
+    if (!employee) return false;
+    if (this.isAdmin(employee) || this.isCEO(employee)) return true;
+    if (this.isAccountsProfile(employee)) {
+      if (accountsAccess && !accountsAccess.isActive) return false;
+      if (accountsAccess && !accountsAccess.canAccessStatutoryPayroll) return false;
+      return true;
+    }
+    return false;
+  },
+
   canAccessModule(employee: Employee | null, route: AppRoute): boolean {
     if (!employee) return false;
+
+    // Grattitude Accounts profile has access ONLY to Show Up (Payroll & Salary Slip Generation)
+    if (this.isAccountsProfile(employee)) {
+      return route === '/showup';
+    }
 
     switch (route) {
       case '/perform':
@@ -156,7 +200,7 @@ export const PermissionsService = {
     lockConfig: CompensationLockConfig | null
   ): boolean {
     if (!viewer) return true;
-    if (viewer.role === 'Admin') return false;
+    if (viewer.role === 'Admin' || this.isAccountsProfile(viewer)) return false;
     if (!lockConfig || lockConfig.mode === 'unlocked') return false;
 
     if (lockConfig.mode === 'all') {
@@ -187,7 +231,7 @@ export const PermissionsService = {
     lockConfig: PerformLockConfig | null
   ): boolean {
     if (!viewer) return true;
-    if (viewer.role === 'Admin') return false;
+    if (viewer.role === 'Admin' || this.isAccountsProfile(viewer)) return false;
     if (!lockConfig || lockConfig.mode === 'unlocked') return false;
 
     if (lockConfig.mode === 'all') {

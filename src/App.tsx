@@ -115,7 +115,7 @@ export const App: React.FC = () => {
     currentRoute
   )
     ? currentRoute
-    : '/perform';
+    : PermissionsService.getDefaultRoute(currentEmployee);
 
   return (
     <ErrorBoundary>

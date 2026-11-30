@@ -15,6 +15,7 @@ import type {
   FiscalSettings,
   DynamicFormField,
   AdditionalLeaveTypeConfig,
+  GrattitudeAccountsAccessConfig,
 } from './types';
 
 // ============================================================================
@@ -32,6 +33,20 @@ import type {
 
 export const DEFAULT_ADMIN_PASSWORD = 'Admin@123';
 export const DEFAULT_EMPLOYEE_PASSWORD = 'Welcome@123';
+export const DEFAULT_ACCOUNTS_PASSWORD = 'Accounts@123';
+
+export const SEED_GRATTITUDE_ACCOUNTS_ACCESS: GrattitudeAccountsAccessConfig = {
+  id: 'grattitude_accounts_access',
+  isActive: true,
+  canAccessSalarySlipGeneration: true,
+  canAccessStatutoryPayroll: true,
+  canEditSalarySlips: true,
+  canDownloadSalarySlips: true,
+  canDeleteSalarySlips: false,
+  canRunBulkPayroll: true,
+  updatedBy: 'Corporate Super Admin',
+  updatedAt: '2026-11-30T00:00:00.000Z',
+};
 
 const EMPTY_PROFILE_DETAILS = {
   personal: {
@@ -105,8 +120,37 @@ export const SEED_ADMIN_EMPLOYEE: Employee = {
   },
 };
 
+export const SEED_ACCOUNTS_EMPLOYEE: Employee = {
+  id: 'ACC-001',
+  ecode: 'ACC-001',
+  name: 'Grattitude Accounts',
+  email: 'accounts@grattitude.in',
+  designation: 'Accounts & Payroll Desk',
+  department: 'Finance & Accounts',
+  vertical: 'Corporate Shared Services',
+  level: 4,
+  role: 'Accounts',
+  reportingManagerId: 'EMP-001',
+  dateOfJoining: '2024-04-01',
+  status: 'Active',
+  isManager: false,
+  hasCrmAccess: false,
+  isAssociate: false,
+  isAccountsStaff: true,
+  mustChangePassword: false,
+  passwordHash: DEFAULT_ACCOUNTS_PASSWORD,
+  updatedAt: '2026-11-30T00:00:00.000Z',
+  ...EMPTY_PROFILE_DETAILS,
+  employment: {
+    workLocation: 'Pune HQ',
+    probationPeriodMonths: 0,
+    noticePeriodDays: 30,
+  },
+};
+
 export const SEED_INITIAL_EMPLOYEES: Employee[] = [
   SEED_ADMIN_EMPLOYEE,
+  SEED_ACCOUNTS_EMPLOYEE,
   {
     id: '#GSL002',
     ecode: '#GSL002',
@@ -1073,6 +1117,42 @@ export async function initializeSeedData(): Promise<void> {
         halfDayMinHours: 4.0,
         fullDayMinHours: 8.0,
       },
+      { skipCloudPush: true }
+    );
+  }
+
+  // Ensure Grattitude Accounts profile (ACC-001) & its Admin-controlled access config exist
+  const deletedMap = getDeletedDocsMap();
+  if (!deletedMap['employees:ACC-001']) {
+    const existingAccEmp = await FirestoreEngine.getDocument<Employee>(
+      'employees',
+      'ACC-001'
+    );
+    if (!existingAccEmp) {
+      await FirestoreEngine.setDocument(
+        'employees',
+        SEED_ACCOUNTS_EMPLOYEE.id,
+        SEED_ACCOUNTS_EMPLOYEE,
+        { skipCloudPush: true }
+      );
+      AuthEngine.ensureBootstrapAdminAuth(
+        SEED_ACCOUNTS_EMPLOYEE.id,
+        SEED_ACCOUNTS_EMPLOYEE.email,
+        DEFAULT_ACCOUNTS_PASSWORD,
+        { skipCloudPush: true }
+      );
+    }
+  }
+  const existingAccAccess =
+    await FirestoreEngine.getDocument<GrattitudeAccountsAccessConfig>(
+      'app_settings',
+      'grattitude_accounts_access'
+    );
+  if (!existingAccAccess) {
+    await FirestoreEngine.setDocument(
+      'app_settings',
+      'grattitude_accounts_access',
+      SEED_GRATTITUDE_ACCOUNTS_ACCESS,
       { skipCloudPush: true }
     );
   }
