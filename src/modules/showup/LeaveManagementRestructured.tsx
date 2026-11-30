@@ -127,6 +127,7 @@ export const LeaveManagementRestructured: React.FC<
     Optional: 3,
     'Special Leave': 5,
     LWP: 365,
+    'Carryforward Leaves': 0,
   });
   const [openingEffectiveDate, setOpeningEffectiveDate] = useState<string>(
     new Date().toISOString().slice(0, 10)
@@ -1082,6 +1083,11 @@ export const LeaveManagementRestructured: React.FC<
     );
     const empBal = leaveBalances.find((b) => b.employeeId === emp.id);
 
+    const carryForwardToEl = Math.max(
+      0,
+      Number(alMap['Carryforward Leaves']) || 0
+    );
+
     const recordId = `opening_${emp.id}`;
     const openingRecord: OpeningLeaveBalanceRecord = {
       id: recordId,
@@ -1090,7 +1096,10 @@ export const LeaveManagementRestructured: React.FC<
       employeeEcode: emp.ecode,
       openingEL: Math.max(0, Number(elVal) || 0),
       openingCSL: Math.max(0, Number(cslVal) || 0),
-      openingAL: alMap,
+      openingAL: {
+        ...alMap,
+        'Carryforward Leaves': carryForwardToEl,
+      },
       effectiveDate: effDate,
       remark: rem || 'Opening Leave Balance Migration',
       addedBy: currentEmployee.name,
@@ -1107,8 +1116,16 @@ export const LeaveManagementRestructured: React.FC<
 
     // Update ShowupLeaveBalance while preserving existing monthly credits and leave requests
     const prevTx = (empBal?.transactions || []).filter(
-      (t) => t.transactionType !== 'OPENING_BALANCE'
+      (t) =>
+        t.transactionType !== 'OPENING_BALANCE' &&
+        t.id !== `tx_open_cf_el_${emp.id}`
     );
+
+    const nextElTotalAvailable =
+      openingRecord.openingEL +
+      (empBal?.elMonthlyCredits ?? 1.5) +
+      carryForwardToEl -
+      (empBal?.elUsed ?? 0);
 
     const openingTransactions: LeaveTransactionEntry[] = [
       {
@@ -1119,16 +1136,30 @@ export const LeaveManagementRestructured: React.FC<
         leaveType: 'EL',
         transactionType: 'OPENING_BALANCE',
         amount: openingRecord.openingEL,
-        balanceAfter:
-          openingRecord.openingEL +
-          (empBal?.elMonthlyCredits ?? 1.5) +
-          (empBal?.elCarriedForward ?? 0) -
-          (empBal?.elUsed ?? 0),
+        balanceAfter: nextElTotalAvailable,
         effectiveDate: effDate,
         remark: `Opening EL Balance (${rem || 'Migration adjustment'})`,
         createdBy: currentEmployee.name,
         createdAt: new Date().toISOString(),
       },
+      ...(carryForwardToEl > 0
+        ? [
+            {
+              id: `tx_open_cf_el_${emp.id}`,
+              employeeId: emp.id,
+              employeeName: emp.name,
+              section: 'EL' as const,
+              leaveType: 'EL',
+              transactionType: 'YEAR_END_CARRY_FORWARD' as const,
+              amount: carryForwardToEl,
+              balanceAfter: nextElTotalAvailable,
+              effectiveDate: effDate,
+              remark: `Carryforward Leaves (+${carryForwardToEl}d added to EL — ${rem || 'Admin opening balance'})`,
+              createdBy: currentEmployee.name,
+              createdAt: new Date().toISOString(),
+            },
+          ]
+        : []),
       {
         id: `tx_open_csl_${emp.id}`,
         employeeId: emp.id,
@@ -1152,11 +1183,8 @@ export const LeaveManagementRestructured: React.FC<
     const nextBalances: Record<string, number> = {
       ...(empBal?.balances || {}),
       ...alMap,
-      EL:
-        openingRecord.openingEL +
-        (empBal?.elMonthlyCredits ?? 1.5) +
-        (empBal?.elCarriedForward ?? 0) -
-        (empBal?.elUsed ?? 0),
+      'Carryforward Leaves': carryForwardToEl,
+      EL: nextElTotalAvailable,
       CSL:
         openingRecord.openingCSL +
         (empBal?.cslMonthlyCredits ?? 1.0) -
@@ -1170,6 +1198,7 @@ export const LeaveManagementRestructured: React.FC<
       employeeId: emp.id,
       balances: nextBalances,
       elOpeningBalance: openingRecord.openingEL,
+      elCarriedForward: carryForwardToEl,
       elMonthlyCredits: empBal?.elMonthlyCredits ?? 1.5,
       cslOpeningBalance: openingRecord.openingCSL,
       cslMonthlyCredits: empBal?.cslMonthlyCredits ?? 1.0,
@@ -1186,7 +1215,7 @@ export const LeaveManagementRestructured: React.FC<
       actor: currentEmployee,
       targetId: emp.id,
       targetType: 'OpeningLeaveBalanceRecord',
-      details: `${existingOpening ? 'Modified' : 'Added'} Opening Leave Balances for ${emp.name} (${emp.ecode}) effective ${effDate}: Opening EL=${openingRecord.openingEL}, Opening CSL=${openingRecord.openingCSL}, Remark="${openingRecord.remark}".`,
+      details: `${existingOpening ? 'Modified' : 'Added'} Opening Leave Balances for ${emp.name} (${emp.ecode}) effective ${effDate}: Opening EL=${openingRecord.openingEL}, Carryforward Leaves (added to EL)=${carryForwardToEl}, Opening CSL=${openingRecord.openingCSL}, Remark="${openingRecord.remark}".`,
     });
   };
 
@@ -1204,10 +1233,11 @@ export const LeaveManagementRestructured: React.FC<
       openingRemark
     );
 
+    const cfDays = Math.max(0, Number(openingAlInputs['Carryforward Leaves']) || 0);
     showToast(
       'success',
       'Opening Leave Balances Recorded',
-      `Opening EL (${openingElInput}d), CSL (${openingCslInput}d), and AL balances saved for ${targetEmp.name} (${targetEmp.ecode}). Regular monthly accruals (+1.5 EL, +1.0 CSL) continue automatically.`
+      `Opening EL (${openingElInput}d)${cfDays > 0 ? ` + Carryforward Leaves (${cfDays}d added to EL)` : ''}, CSL (${openingCslInput}d), and AL balances saved for ${targetEmp.name} (${targetEmp.ecode}). Regular monthly accruals (+1.5 EL, +1.0 CSL) continue automatically.`
     );
   };
 
@@ -1416,23 +1446,21 @@ export const LeaveManagementRestructured: React.FC<
             >
               Add Existing / Opening Leave Balances
             </Button>
-            <Button
-              size="xs"
-              variant="outline"
-              className="bg-neutral-800 text-white border-neutral-700 hover:bg-neutral-700"
-              icon={<RefreshCw className="w-3.5 h-3.5" />}
+            <button
+              type="button"
               onClick={() => handleAdminRunAccrualForMonth(currentMonthKey)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-black text-white border border-neutral-600 hover:bg-neutral-800 transition-colors cursor-pointer"
             >
-              Process {currentMonthKey} Accrual (+1.5 EL / +1 CSL)
-            </Button>
-            <Button
-              size="xs"
-              variant="outline"
-              className="bg-neutral-800 text-white border-neutral-700 hover:bg-neutral-700"
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Process {currentMonthKey} Accrual (+1.5 EL / +1 CSL)</span>
+            </button>
+            <button
+              type="button"
               onClick={handleAdminProcessYearEndRollover}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-black text-white border border-neutral-600 hover:bg-neutral-800 transition-colors cursor-pointer"
             >
-              Run Year-End Rollover (50% EL Max 9d)
-            </Button>
+              <span>Run Year-End Rollover (50% EL Max 9d)</span>
+            </button>
           </div>
         </div>
       )}
@@ -2358,7 +2386,18 @@ export const LeaveManagementRestructured: React.FC<
                         existing?.openingCSL ?? empBal?.cslOpeningBalance ?? 0
                       );
                       if (existing?.openingAL) {
-                        setOpeningAlInputs(existing.openingAL);
+                        setOpeningAlInputs({
+                          ...existing.openingAL,
+                          'Carryforward Leaves':
+                            existing.openingAL['Carryforward Leaves'] ??
+                            empBal?.elCarriedForward ??
+                            0,
+                        });
+                      } else {
+                        setOpeningAlInputs((prev) => ({
+                          ...prev,
+                          'Carryforward Leaves': empBal?.elCarriedForward ?? 0,
+                        }));
                       }
                     }}
                     className="w-full px-3 py-2 text-xs font-bold border border-neutral-300 rounded-lg bg-white"
@@ -2407,7 +2446,7 @@ export const LeaveManagementRestructured: React.FC<
                 <div className="text-xs font-bold text-neutral-800 mb-2">
                   Existing Additional Leave (AL) Balances by Leave Type
                 </div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
+                <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3">
                   {alTypes
                     .filter((a) => a.isActive)
                     .map((al) => (
@@ -2433,6 +2472,30 @@ export const LeaveManagementRestructured: React.FC<
                         />
                       </div>
                     ))}
+                  <div>
+                    <label
+                      className="block text-[11px] font-bold text-sky-800 mb-1 truncate"
+                      title="Carryforward Leaves are automatically added to the employee's Earned Leave (EL) balance"
+                    >
+                      Carryforward Leaves
+                    </label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min={0}
+                      value={openingAlInputs['Carryforward Leaves'] ?? 0}
+                      onChange={(e) =>
+                        setOpeningAlInputs((prev) => ({
+                          ...prev,
+                          'Carryforward Leaves': Number(e.target.value),
+                        }))
+                      }
+                      className="w-full px-2.5 py-1.5 text-xs font-mono font-bold border border-sky-300 rounded-lg bg-white text-sky-900"
+                    />
+                    <div className="text-[10px] text-sky-700 mt-0.5 font-medium">
+                      Added to EL
+                    </div>
+                  </div>
                 </div>
               </div>
 
