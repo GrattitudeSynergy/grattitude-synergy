@@ -179,9 +179,62 @@ export const LeaveManagementRestructured: React.FC<
   const currentMonthKey = new Date().toISOString().slice(0, 7);
   const myBalanceDoc = useMemo(
     () =>
-      leaveBalances.find((b) => b.employeeId === currentEmployee.id) || null,
-    [leaveBalances, currentEmployee.id]
+      leaveBalances.find((b) => {
+        const bNorm = PermissionsService.normalizeEmpId(b.employeeId || b.id);
+        return bNorm === currentNormId || bNorm === currentNormEcode;
+      }) || null,
+    [leaveBalances, currentNormId, currentNormEcode]
   );
+
+  const myOpeningDoc = useMemo(
+    () =>
+      openingBalances.find((o) => {
+        const oIdNorm = PermissionsService.normalizeEmpId(o.employeeId);
+        const oEcNorm = PermissionsService.normalizeEmpId(o.employeeEcode);
+        return (
+          oIdNorm === currentNormId ||
+          oIdNorm === currentNormEcode ||
+          oEcNorm === currentNormId ||
+          oEcNorm === currentNormEcode
+        );
+      }) || null,
+    [openingBalances, currentNormId, currentNormEcode]
+  );
+
+  // Merge opening balance record directly into the effective leave balance so employees
+  // always see Admin-configured Opening EL, Carryforward Leaves, Opening CSL, and AL balances.
+  const effectiveMyBalanceDoc = useMemo<ShowupLeaveBalance | null>(() => {
+    if (!myBalanceDoc && !myOpeningDoc) return null;
+    const openingEl =
+      myOpeningDoc?.openingEL ?? myBalanceDoc?.elOpeningBalance ?? 0;
+    const openingCsl =
+      myOpeningDoc?.openingCSL ?? myBalanceDoc?.cslOpeningBalance ?? 0;
+    const openingCarryForward =
+      myOpeningDoc?.openingAL?.['Carryforward Leaves'] ??
+      myBalanceDoc?.elCarriedForward ??
+      0;
+
+    return {
+      ...(myBalanceDoc || {
+        id: currentEmployee.id,
+        employeeId: currentEmployee.id,
+        balances: {},
+        elMonthlyCredits: 1.5,
+        cslMonthlyCredits: 1.0,
+        lateMarksCount: 0,
+        lateLeaveDeducted: 0,
+        transactions: [],
+        updatedAt: myOpeningDoc?.updatedAt || new Date().toISOString(),
+      }),
+      balances: {
+        ...(myBalanceDoc?.balances || {}),
+        ...(myOpeningDoc?.openingAL || {}),
+      },
+      elOpeningBalance: openingEl,
+      elCarriedForward: openingCarryForward,
+      cslOpeningBalance: openingCsl,
+    };
+  }, [myBalanceDoc, myOpeningDoc, currentEmployee.id]);
 
   useEffect(() => {
     if (!myBalanceDoc) return;
@@ -206,6 +259,14 @@ export const LeaveManagementRestructured: React.FC<
       const nextTx = [...txList];
       let nextElCredits = myBalanceDoc.elMonthlyCredits ?? 0;
       let nextCslCredits = myBalanceDoc.cslMonthlyCredits ?? 0;
+      const effOpeningEl =
+        myOpeningDoc?.openingEL ?? myBalanceDoc.elOpeningBalance ?? 0;
+      const effCarriedForward =
+        myOpeningDoc?.openingAL?.['Carryforward Leaves'] ??
+        myBalanceDoc.elCarriedForward ??
+        0;
+      const effOpeningCsl =
+        myOpeningDoc?.openingCSL ?? myBalanceDoc.cslOpeningBalance ?? 0;
 
       if (!hasElThisMonth) {
         nextElCredits = Math.round((nextElCredits + 1.5) * 100) / 100;
@@ -218,10 +279,13 @@ export const LeaveManagementRestructured: React.FC<
           transactionType: 'MONTHLY_CREDIT',
           amount: 1.5,
           balanceAfter:
-            (myBalanceDoc.elOpeningBalance || 0) +
-            nextElCredits +
-            (myBalanceDoc.elCarriedForward || 0) -
-            (myBalanceDoc.elUsed || 0),
+            Math.round(
+              (effOpeningEl +
+                nextElCredits +
+                effCarriedForward -
+                (myBalanceDoc.elUsed || 0)) *
+                100
+            ) / 100,
           effectiveDate: `${currentMonthKey}-01`,
           monthKey: currentMonthKey,
           remark: `Automated monthly EL credit (+1.5 EL for ${currentMonthKey})`,
@@ -241,10 +305,13 @@ export const LeaveManagementRestructured: React.FC<
           transactionType: 'MONTHLY_CREDIT',
           amount: 1.0,
           balanceAfter:
-            (myBalanceDoc.cslOpeningBalance || 0) +
-            nextCslCredits -
-            (myBalanceDoc.cslUsed || 0) -
-            (myBalanceDoc.lateLeaveDeducted || 0),
+            Math.round(
+              (effOpeningCsl +
+                nextCslCredits -
+                (myBalanceDoc.cslUsed || 0) -
+                (myBalanceDoc.lateLeaveDeducted || 0)) *
+                100
+            ) / 100,
           effectiveDate: `${currentMonthKey}-01`,
           monthKey: currentMonthKey,
           remark: `Automated monthly CSL credit (+1.0 CSL for ${currentMonthKey})`,
@@ -253,11 +320,11 @@ export const LeaveManagementRestructured: React.FC<
         });
       }
 
-      void FirestoreEngine.setDocument(
+      // Use updateDocument so monthly auto-accrual never overwrites Admin's Opening / Carryforward balances
+      void FirestoreEngine.updateDocument<ShowupLeaveBalance>(
         'showup_leave_balances',
-        currentEmployee.id,
+        myBalanceDoc.id,
         {
-          ...myBalanceDoc,
           elMonthlyCredits: nextElCredits,
           cslMonthlyCredits: nextCslCredits,
           lastAccruedMonth: currentMonthKey,
@@ -272,16 +339,23 @@ export const LeaveManagementRestructured: React.FC<
     () =>
       PolicyEngine.computeEmployeeLeaveSummary(
         currentEmployee.id,
-        myBalanceDoc,
+        effectiveMyBalanceDoc,
         leaveRequests
       ),
-    [currentEmployee.id, myBalanceDoc, leaveRequests]
+    [currentEmployee.id, effectiveMyBalanceDoc, leaveRequests]
   );
 
   // Additional Leaves (AL) Balance Helper per sub-type
   const getAlTypeBalanceInfo = (empId: string, alConfig: AdditionalLeaveTypeConfig) => {
-    const empBalDoc = leaveBalances.find((b) => b.employeeId === empId);
-    const empOpeningDoc = openingBalances.find((o) => o.employeeId === empId);
+    const targetNorm = PermissionsService.normalizeEmpId(empId);
+    const empBalDoc = leaveBalances.find(
+      (b) => PermissionsService.normalizeEmpId(b.employeeId || b.id) === targetNorm
+    );
+    const empOpeningDoc = openingBalances.find(
+      (o) =>
+        PermissionsService.normalizeEmpId(o.employeeId) === targetNorm ||
+        PermissionsService.normalizeEmpId(o.employeeEcode) === targetNorm
+    );
     const openingAllocation =
       empOpeningDoc?.openingAL?.[alConfig.code] ??
       empBalDoc?.balances?.[alConfig.code] ??
@@ -290,7 +364,7 @@ export const LeaveManagementRestructured: React.FC<
     const usedDays = leaveRequests
       .filter(
         (r) =>
-          r.employeeId === empId &&
+          PermissionsService.normalizeEmpId(r.employeeId) === targetNorm &&
           r.leaveType === alConfig.code &&
           r.status === 'Approved'
       )
@@ -299,7 +373,7 @@ export const LeaveManagementRestructured: React.FC<
     const pendingDays = leaveRequests
       .filter(
         (r) =>
-          r.employeeId === empId &&
+          PermissionsService.normalizeEmpId(r.employeeId) === targetNorm &&
           r.leaveType === alConfig.code &&
           r.status === 'Pending'
       )
@@ -1220,6 +1294,42 @@ export const LeaveManagementRestructured: React.FC<
     });
   };
 
+  // Admin: Re-broadcast all saved Opening & Leave Balances to Cloud so every employee sees latest balances immediately
+  const handleSyncAllLeaveBalancesToCloud = async () => {
+    let syncedCount = 0;
+    const nowIso = new Date().toISOString();
+    for (const openRec of openingBalances) {
+      await FirestoreEngine.setDocument(
+        'showup_opening_leave_balances',
+        openRec.id,
+        { ...openRec, updatedAt: nowIso }
+      );
+      const empBal = leaveBalances.find(
+        (b) =>
+          PermissionsService.normalizeEmpId(b.employeeId || b.id) ===
+          PermissionsService.normalizeEmpId(openRec.employeeId)
+      );
+      if (empBal) {
+        await FirestoreEngine.setDocument('showup_leave_balances', empBal.id, {
+          ...empBal,
+          elOpeningBalance: openRec.openingEL,
+          elCarriedForward:
+            openRec.openingAL?.['Carryforward Leaves'] ??
+            empBal.elCarriedForward ??
+            0,
+          cslOpeningBalance: openRec.openingCSL,
+          updatedAt: nowIso,
+        });
+      }
+      syncedCount++;
+    }
+    showToast(
+      'success',
+      'Leave Balances Synced to All Employees',
+      `Broadcasted ${syncedCount} employee leave balance record(s) to the central cloud database.`
+    );
+  };
+
   const handleSaveSingleOpeningBalance = async (e: React.FormEvent) => {
     e.preventDefault();
     const targetEmp = employees.find((emp) => emp.id === openingEmpId);
@@ -1454,6 +1564,14 @@ export const LeaveManagementRestructured: React.FC<
             >
               <RefreshCw className="w-3.5 h-3.5" />
               <span>Process {currentMonthKey} Accrual (+1.5 EL / +1 CSL)</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleSyncAllLeaveBalancesToCloud}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-black text-white border border-neutral-600 hover:bg-neutral-800 transition-colors cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Sync All Balances to Employees</span>
             </button>
             <button
               type="button"

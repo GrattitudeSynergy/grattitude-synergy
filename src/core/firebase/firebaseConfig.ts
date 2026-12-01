@@ -827,6 +827,70 @@ async function broadcastCloudRealtimePacket(packet: Record<string, any>): Promis
   }
 }
 
+function mergeLeaveBalanceRecord(existing: any, incoming: any): any {
+  if (!existing || typeof existing !== 'object') return incoming;
+  if (!incoming || typeof incoming !== 'object') return existing;
+
+  const existingUpdated = existing.updatedAt ? new Date(existing.updatedAt).getTime() : 0;
+  const incomingUpdated = incoming.updatedAt ? new Date(incoming.updatedAt).getTime() : 0;
+  const incomingIsNewer = incomingUpdated >= existingUpdated;
+
+  const primary = incomingIsNewer ? incoming : existing;
+  const secondary = incomingIsNewer ? existing : incoming;
+
+  // Never let a 0 opening/carryforward from an employee's stale auto-accrual overwrite
+  // a non-zero Admin opening balance unless the incoming record explicitly contains an OPENING_BALANCE tx
+  const incomingHasAdminOpening =
+    Array.isArray(incoming.transactions) &&
+    incoming.transactions.some((t: any) => t?.transactionType === 'OPENING_BALANCE');
+
+  const elOpeningBalance =
+    incomingHasAdminOpening && incomingIsNewer
+      ? incoming.elOpeningBalance ?? 0
+      : Math.max(primary.elOpeningBalance ?? 0, secondary.elOpeningBalance ?? 0);
+
+  const elCarriedForward =
+    incomingHasAdminOpening && incomingIsNewer
+      ? incoming.elCarriedForward ?? 0
+      : Math.max(primary.elCarriedForward ?? 0, secondary.elCarriedForward ?? 0);
+
+  const cslOpeningBalance =
+    incomingHasAdminOpening && incomingIsNewer
+      ? incoming.cslOpeningBalance ?? 0
+      : Math.max(primary.cslOpeningBalance ?? 0, secondary.cslOpeningBalance ?? 0);
+
+  const elMonthlyCredits = Math.max(
+    primary.elMonthlyCredits ?? 0,
+    secondary.elMonthlyCredits ?? 0
+  );
+  const cslMonthlyCredits = Math.max(
+    primary.cslMonthlyCredits ?? 0,
+    secondary.cslMonthlyCredits ?? 0
+  );
+
+  // Merge transactions uniquely by id
+  const txMap = new Map<string, any>();
+  for (const tx of [...(secondary.transactions || []), ...(primary.transactions || [])]) {
+    if (tx?.id) txMap.set(tx.id, tx);
+  }
+
+  return {
+    ...secondary,
+    ...primary,
+    balances: {
+      ...(secondary.balances || {}),
+      ...(primary.balances || {}),
+    },
+    elOpeningBalance,
+    elCarriedForward,
+    cslOpeningBalance,
+    elMonthlyCredits,
+    cslMonthlyCredits,
+    transactions: Array.from(txMap.values()),
+    id: incoming.id || existing.id,
+  };
+}
+
 function mergeExitRecord(existing: any, incoming: any): any {
   if (!existing || typeof existing !== 'object') return incoming;
   if (!incoming || typeof incoming !== 'object') return existing;
@@ -938,6 +1002,8 @@ function applyIncomingPacketToLocal(payload: any): void {
           ? mergeAttendanceGpsLocations(existing, { ...existing, ...data, id: docId })
           : collectionName === 'showup_exit_requests'
           ? mergeExitRecord(existing, { ...existing, ...data, id: docId })
+          : collectionName === 'showup_leave_balances'
+          ? mergeLeaveBalanceRecord(existing, { ...existing, ...data, id: docId })
           : { ...existing, ...data, id: docId };
 
       if (RLS_PROTECTED_REQUEST_COLLECTIONS.has(collectionName)) {
@@ -1074,6 +1140,8 @@ function applyCentralStateToLocal(state: {
         for (const [docId, sDoc] of Object.entries(serverDocs)) {
           if (colName === 'showup_exit_requests') {
             mergedCol[docId] = mergeExitRecord(localDocs[docId], sDoc);
+          } else if (colName === 'showup_leave_balances') {
+            mergedCol[docId] = mergeLeaveBalanceRecord(localDocs[docId], sDoc);
           } else {
             mergedCol[docId] = sDoc;
           }
@@ -1312,11 +1380,13 @@ export const FirestoreEngine = {
     const initialMap = readLocalCollection<T>(collectionName);
     callback(filterCollectionByDatabaseRLS(collectionName, Object.values(initialMap)));
 
-    // Trigger background cloud sync when subscribing to core, exit, or salary slip collections
+    // Trigger background cloud sync when subscribing to core, exit, leave balance, or salary slip collections
     if (
       collectionName === 'employees' ||
       collectionName === 'showup_exit_requests' ||
-      collectionName === 'showup_salary_slips'
+      collectionName === 'showup_salary_slips' ||
+      collectionName === 'showup_leave_balances' ||
+      collectionName === 'showup_opening_leave_balances'
     ) {
       void pullCloudEventLog();
     }
