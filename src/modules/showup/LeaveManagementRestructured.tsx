@@ -128,6 +128,7 @@ export const LeaveManagementRestructured: React.FC<
     'Special Leave': 5,
     LWP: 365,
     'Carryforward Leaves': 0,
+    'Leaves Deducted': 0,
   });
   const [openingEffectiveDate, setOpeningEffectiveDate] = useState<string>(
     new Date().toISOString().slice(0, 10)
@@ -202,17 +203,20 @@ export const LeaveManagementRestructured: React.FC<
   );
 
   // Merge opening balance record directly into the effective leave balance so employees
-  // always see Admin-configured Opening EL, Carryforward Leaves, Opening CSL, and AL balances.
+  // always see Admin-configured Opening EL, Opening CSL, and AL balances.
+  // Note: AL Carryforward Leaves are kept strictly in the AL section (NOT added to EL).
   const effectiveMyBalanceDoc = useMemo<ShowupLeaveBalance | null>(() => {
     if (!myBalanceDoc && !myOpeningDoc) return null;
     const openingEl =
       myOpeningDoc?.openingEL ?? myBalanceDoc?.elOpeningBalance ?? 0;
     const openingCsl =
       myOpeningDoc?.openingCSL ?? myBalanceDoc?.cslOpeningBalance ?? 0;
-    const openingCarryForward =
-      myOpeningDoc?.openingAL?.['Carryforward Leaves'] ??
-      myBalanceDoc?.elCarriedForward ??
-      0;
+    const hadOldCfTx = (myBalanceDoc?.transactions || []).some(
+      (t) => t.id === `tx_open_cf_el_${currentEmployee.id}`
+    );
+    const elCarriedForward = hadOldCfTx
+      ? 0
+      : myBalanceDoc?.elCarriedForward ?? 0;
 
     return {
       ...(myBalanceDoc || {
@@ -231,10 +235,30 @@ export const LeaveManagementRestructured: React.FC<
         ...(myOpeningDoc?.openingAL || {}),
       },
       elOpeningBalance: openingEl,
-      elCarriedForward: openingCarryForward,
+      elCarriedForward,
       cslOpeningBalance: openingCsl,
     };
   }, [myBalanceDoc, myOpeningDoc, currentEmployee.id]);
+
+  // AL Section Summary: Carryforward Leaves, Leaves Deducted, and Additional Leaves (= Carryforward - Deducted)
+  const myAlCarryForwardSummary = useMemo(() => {
+    const r2 = (v: number) => Math.round(Math.max(0, Number(v) || 0) * 100) / 100;
+    const carryForwardLeaves = r2(
+      myOpeningDoc?.openingAL?.['Carryforward Leaves'] ??
+        myBalanceDoc?.balances?.['Carryforward Leaves'] ??
+        0
+    );
+    const leavesDeducted = r2(
+      myOpeningDoc?.openingAL?.['Leaves Deducted'] ??
+        myBalanceDoc?.balances?.['Leaves Deducted'] ??
+        0
+    );
+    const additionalLeaves = Math.max(
+      0,
+      Math.round((carryForwardLeaves - leavesDeducted) * 100) / 100
+    );
+    return { carryForwardLeaves, leavesDeducted, additionalLeaves };
+  }, [myOpeningDoc, myBalanceDoc]);
 
   useEffect(() => {
     if (!myBalanceDoc) return;
@@ -261,10 +285,7 @@ export const LeaveManagementRestructured: React.FC<
       let nextCslCredits = myBalanceDoc.cslMonthlyCredits ?? 0;
       const effOpeningEl =
         myOpeningDoc?.openingEL ?? myBalanceDoc.elOpeningBalance ?? 0;
-      const effCarriedForward =
-        myOpeningDoc?.openingAL?.['Carryforward Leaves'] ??
-        myBalanceDoc.elCarriedForward ??
-        0;
+      const effCarriedForward = myBalanceDoc.elCarriedForward ?? 0;
       const effOpeningCsl =
         myOpeningDoc?.openingCSL ?? myBalanceDoc.cslOpeningBalance ?? 0;
 
@@ -1158,12 +1179,19 @@ export const LeaveManagementRestructured: React.FC<
     const empBal = leaveBalances.find((b) => b.employeeId === emp.id);
 
     const round2 = (v: number) => Math.round(Math.max(0, Number(v) || 0) * 100) / 100;
-    const carryForwardToEl = round2(alMap['Carryforward Leaves']);
+    const alCarryForward = round2(alMap['Carryforward Leaves']);
+    const alLeavesDeducted = round2(alMap['Leaves Deducted']);
+    const alAdditionalLeaves = Math.max(
+      0,
+      Math.round((alCarryForward - alLeavesDeducted) * 100) / 100
+    );
     const normalizedAlMap: Record<string, number> = {};
     for (const [k, v] of Object.entries(alMap || {})) {
       normalizedAlMap[k] = round2(v);
     }
-    normalizedAlMap['Carryforward Leaves'] = carryForwardToEl;
+    normalizedAlMap['Carryforward Leaves'] = alCarryForward;
+    normalizedAlMap['Leaves Deducted'] = alLeavesDeducted;
+    normalizedAlMap['Additional Leaves'] = alAdditionalLeaves;
 
     const recordId = `opening_${emp.id}`;
     const openingRecord: OpeningLeaveBalanceRecord = {
@@ -1189,6 +1217,14 @@ export const LeaveManagementRestructured: React.FC<
     );
 
     // Update ShowupLeaveBalance while preserving existing monthly credits and leave requests
+    // Note: AL Carryforward Leaves are NOT added to EL; remove any legacy tx_open_cf_el_ entry.
+    const hadLegacyCfTx = (empBal?.transactions || []).some(
+      (t) => t.id === `tx_open_cf_el_${emp.id}`
+    );
+    const preservedElCarriedForward = hadLegacyCfTx
+      ? 0
+      : empBal?.elCarriedForward ?? 0;
+
     const prevTx = (empBal?.transactions || []).filter(
       (t) =>
         t.transactionType !== 'OPENING_BALANCE' &&
@@ -1198,7 +1234,7 @@ export const LeaveManagementRestructured: React.FC<
     const nextElTotalAvailable = round2(
       openingRecord.openingEL +
         (empBal?.elMonthlyCredits ?? 1.5) +
-        carryForwardToEl -
+        preservedElCarriedForward -
         (empBal?.elUsed ?? 0)
     );
 
@@ -1217,24 +1253,6 @@ export const LeaveManagementRestructured: React.FC<
         createdBy: currentEmployee.name,
         createdAt: new Date().toISOString(),
       },
-      ...(carryForwardToEl > 0
-        ? [
-            {
-              id: `tx_open_cf_el_${emp.id}`,
-              employeeId: emp.id,
-              employeeName: emp.name,
-              section: 'EL' as const,
-              leaveType: 'EL',
-              transactionType: 'YEAR_END_CARRY_FORWARD' as const,
-              amount: carryForwardToEl,
-              balanceAfter: nextElTotalAvailable,
-              effectiveDate: effDate,
-              remark: `Carryforward Leaves (+${carryForwardToEl}d added to EL — ${rem || 'Admin opening balance'})`,
-              createdBy: currentEmployee.name,
-              createdAt: new Date().toISOString(),
-            },
-          ]
-        : []),
       {
         id: `tx_open_csl_${emp.id}`,
         employeeId: emp.id,
@@ -1257,8 +1275,7 @@ export const LeaveManagementRestructured: React.FC<
 
     const nextBalances: Record<string, number> = {
       ...(empBal?.balances || {}),
-      ...alMap,
-      'Carryforward Leaves': carryForwardToEl,
+      ...normalizedAlMap,
       EL: nextElTotalAvailable,
       CSL:
         openingRecord.openingCSL +
@@ -1273,7 +1290,7 @@ export const LeaveManagementRestructured: React.FC<
       employeeId: emp.id,
       balances: nextBalances,
       elOpeningBalance: openingRecord.openingEL,
-      elCarriedForward: carryForwardToEl,
+      elCarriedForward: preservedElCarriedForward,
       elMonthlyCredits: empBal?.elMonthlyCredits ?? 1.5,
       cslOpeningBalance: openingRecord.openingCSL,
       cslMonthlyCredits: empBal?.cslMonthlyCredits ?? 1.0,
@@ -1290,7 +1307,7 @@ export const LeaveManagementRestructured: React.FC<
       actor: currentEmployee,
       targetId: emp.id,
       targetType: 'OpeningLeaveBalanceRecord',
-      details: `${existingOpening ? 'Modified' : 'Added'} Opening Leave Balances for ${emp.name} (${emp.ecode}) effective ${effDate}: Opening EL=${openingRecord.openingEL}, Carryforward Leaves (added to EL)=${carryForwardToEl}, Opening CSL=${openingRecord.openingCSL}, Remark="${openingRecord.remark}".`,
+      details: `${existingOpening ? 'Modified' : 'Added'} Opening Leave Balances for ${emp.name} (${emp.ecode}) effective ${effDate}: Opening EL=${openingRecord.openingEL}, Opening CSL=${openingRecord.openingCSL}, AL Carryforward=${alCarryForward}, Leaves Deducted=${alLeavesDeducted}, Additional Leaves=${alAdditionalLeaves}, Remark="${openingRecord.remark}".`,
     });
   };
 
@@ -1299,10 +1316,19 @@ export const LeaveManagementRestructured: React.FC<
     let syncedCount = 0;
     const nowIso = new Date().toISOString();
     for (const openRec of openingBalances) {
+      const cf = Math.round(Math.max(0, Number(openRec.openingAL?.['Carryforward Leaves']) || 0) * 100) / 100;
+      const ded = Math.round(Math.max(0, Number(openRec.openingAL?.['Leaves Deducted']) || 0) * 100) / 100;
+      const addl = Math.max(0, Math.round((cf - ded) * 100) / 100);
+      const nextOpeningAl = {
+        ...(openRec.openingAL || {}),
+        'Carryforward Leaves': cf,
+        'Leaves Deducted': ded,
+        'Additional Leaves': addl,
+      };
       await FirestoreEngine.setDocument(
         'showup_opening_leave_balances',
         openRec.id,
-        { ...openRec, updatedAt: nowIso }
+        { ...openRec, openingAL: nextOpeningAl, updatedAt: nowIso }
       );
       const empBal = leaveBalances.find(
         (b) =>
@@ -1310,14 +1336,22 @@ export const LeaveManagementRestructured: React.FC<
           PermissionsService.normalizeEmpId(openRec.employeeId)
       );
       if (empBal) {
+        const hadLegacyCfTx = (empBal.transactions || []).some(
+          (t) => t.id === `tx_open_cf_el_${empBal.id}`
+        );
+        const cleanedTx = (empBal.transactions || []).filter(
+          (t) => t.id !== `tx_open_cf_el_${empBal.id}`
+        );
         await FirestoreEngine.setDocument('showup_leave_balances', empBal.id, {
           ...empBal,
+          balances: {
+            ...(empBal.balances || {}),
+            ...nextOpeningAl,
+          },
           elOpeningBalance: openRec.openingEL,
-          elCarriedForward:
-            openRec.openingAL?.['Carryforward Leaves'] ??
-            empBal.elCarriedForward ??
-            0,
+          elCarriedForward: hadLegacyCfTx ? 0 : empBal.elCarriedForward ?? 0,
           cslOpeningBalance: openRec.openingCSL,
+          transactions: cleanedTx,
           updatedAt: nowIso,
         });
       }
@@ -1344,11 +1378,13 @@ export const LeaveManagementRestructured: React.FC<
       openingRemark
     );
 
-    const cfDays = Math.max(0, Number(openingAlInputs['Carryforward Leaves']) || 0);
+    const cfDays = Math.round(Math.max(0, Number(openingAlInputs['Carryforward Leaves']) || 0) * 100) / 100;
+    const dedDays = Math.round(Math.max(0, Number(openingAlInputs['Leaves Deducted']) || 0) * 100) / 100;
+    const addlDays = Math.max(0, Math.round((cfDays - dedDays) * 100) / 100);
     showToast(
       'success',
       'Opening Leave Balances Recorded',
-      `Opening EL (${openingElInput}d)${cfDays > 0 ? ` + Carryforward Leaves (${cfDays}d added to EL)` : ''}, CSL (${openingCslInput}d), and AL balances saved for ${targetEmp.name} (${targetEmp.ecode}). Regular monthly accruals (+1.5 EL, +1.0 CSL) continue automatically.`
+      `Opening EL (${openingElInput}d), CSL (${openingCslInput}d), and AL balances (Additional Leaves: ${addlDays}d = ${cfDays}d − ${dedDays}d) saved for ${targetEmp.name} (${targetEmp.ecode}).`
     );
   };
 
@@ -2098,6 +2134,45 @@ export const LeaveManagementRestructured: React.FC<
               </div>
             }
           >
+            {/* Carryforward Leaves, Leaves Deducted & Net Additional Leaves Summary */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 mb-5">
+              <div className="p-4 bg-sky-50 border border-sky-200 rounded-xl">
+                <div className="text-[11px] font-bold uppercase tracking-wide text-sky-800">
+                  Carryforward Leaves
+                </div>
+                <div className="text-2xl font-mono font-extrabold text-sky-950 mt-1">
+                  {myAlCarryForwardSummary.carryForwardLeaves} d
+                </div>
+                <div className="text-[11px] text-sky-700 mt-0.5">
+                  Tracked under Additional Leaves (separate from EL)
+                </div>
+              </div>
+
+              <div className="p-4 bg-rose-50 border border-rose-200 rounded-xl">
+                <div className="text-[11px] font-bold uppercase tracking-wide text-rose-800">
+                  Leaves Deducted
+                </div>
+                <div className="text-2xl font-mono font-extrabold text-rose-950 mt-1">
+                  {myAlCarryForwardSummary.leavesDeducted} d
+                </div>
+                <div className="text-[11px] text-rose-700 mt-0.5">
+                  Deducted from Carryforward Leaves
+                </div>
+              </div>
+
+              <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl">
+                <div className="text-[11px] font-bold uppercase tracking-wide text-emerald-800">
+                  Additional Leaves
+                </div>
+                <div className="text-2xl font-mono font-extrabold text-emerald-950 mt-1">
+                  {myAlCarryForwardSummary.additionalLeaves} d
+                </div>
+                <div className="text-[11px] text-emerald-700 mt-0.5 font-mono">
+                  = Carryforward ({myAlCarryForwardSummary.carryForwardLeaves}) − Deducted ({myAlCarryForwardSummary.leavesDeducted})
+                </div>
+              </div>
+            </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 mb-4">
               {alTypes
                 .filter((a) => a.isActive)
@@ -2508,14 +2583,15 @@ export const LeaveManagementRestructured: React.FC<
                         setOpeningAlInputs({
                           ...existing.openingAL,
                           'Carryforward Leaves':
-                            existing.openingAL['Carryforward Leaves'] ??
-                            empBal?.elCarriedForward ??
-                            0,
+                            existing.openingAL['Carryforward Leaves'] ?? 0,
+                          'Leaves Deducted':
+                            existing.openingAL['Leaves Deducted'] ?? 0,
                         });
                       } else {
                         setOpeningAlInputs((prev) => ({
                           ...prev,
-                          'Carryforward Leaves': empBal?.elCarriedForward ?? 0,
+                          'Carryforward Leaves': 0,
+                          'Leaves Deducted': 0,
                         }));
                       }
                     }}
@@ -2594,7 +2670,7 @@ export const LeaveManagementRestructured: React.FC<
                   <div>
                     <label
                       className="block text-[11px] font-bold text-sky-800 mb-1 truncate"
-                      title="Carryforward Leaves are automatically added to the employee's Earned Leave (EL) balance"
+                      title="Carryforward Leaves tracked under Additional Leaves (NOT added to EL)"
                     >
                       Carryforward Leaves
                     </label>
@@ -2611,8 +2687,50 @@ export const LeaveManagementRestructured: React.FC<
                       }
                       className="w-full px-2.5 py-1.5 text-xs font-mono font-bold border border-sky-300 rounded-lg bg-white text-sky-900"
                     />
-                    <div className="text-[10px] text-sky-700 mt-0.5 font-medium">
-                      Added to EL
+                  </div>
+                  <div>
+                    <label
+                      className="block text-[11px] font-bold text-rose-800 mb-1 truncate"
+                      title="Leaves deducted from Carryforward Leaves"
+                    >
+                      Leaves Deducted
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min={0}
+                      value={openingAlInputs['Leaves Deducted'] ?? 0}
+                      onChange={(e) =>
+                        setOpeningAlInputs((prev) => ({
+                          ...prev,
+                          'Leaves Deducted': Number(e.target.value),
+                        }))
+                      }
+                      className="w-full px-2.5 py-1.5 text-xs font-mono font-bold border border-rose-300 rounded-lg bg-white text-rose-900"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      className="block text-[11px] font-bold text-emerald-800 mb-1 truncate"
+                      title="Additional Leaves = Carryforward Leaves − Leaves Deducted"
+                    >
+                      Additional Leaves
+                    </label>
+                    <input
+                      type="number"
+                      readOnly
+                      value={Math.max(
+                        0,
+                        Math.round(
+                          ((Number(openingAlInputs['Carryforward Leaves']) || 0) -
+                            (Number(openingAlInputs['Leaves Deducted']) || 0)) *
+                            100
+                        ) / 100
+                      )}
+                      className="w-full px-2.5 py-1.5 text-xs font-mono font-bold border border-emerald-300 rounded-lg bg-emerald-50 text-emerald-900"
+                    />
+                    <div className="text-[10px] text-emerald-700 mt-0.5 font-medium">
+                      Carryforward − Deducted
                     </div>
                   </div>
                 </div>
