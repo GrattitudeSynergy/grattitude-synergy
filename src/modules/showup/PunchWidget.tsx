@@ -10,6 +10,7 @@ import { Card, Button, Badge, useToast } from '../../core/components/DesignSyste
 import { FirestoreEngine } from '../../core/firebase/firebaseConfig';
 import { PolicyEngine, formatTime12Hour } from './policyEngine';
 import {
+  DEFAULT_OFFICE_LOCATION_CONFIG,
   evaluateAttendanceLocation,
   detectAttendanceDevice,
   normalizeLocationStatus,
@@ -40,7 +41,7 @@ export const PunchWidget: React.FC<{
   );
   const [now, setNow] = useState<Date>(new Date());
   const [officeLocation, setOfficeLocation] =
-    useState<OfficeLocationConfig | null>(null);
+    useState<OfficeLocationConfig | null>(DEFAULT_OFFICE_LOCATION_CONFIG);
   const [isCapturingGps, setIsCapturingGps] = useState<boolean>(false);
   const [gpsError, setGpsError] = useState<string | null>(null);
   const [permissionState, setPermissionState] = useState<
@@ -66,7 +67,7 @@ export const PunchWidget: React.FC<{
       'app_settings',
       (items) => {
         const found = items.find((i) => i.id === 'office_location');
-        setOfficeLocation(found || null);
+        setOfficeLocation(found || DEFAULT_OFFICE_LOCATION_CONFIG);
       }
     );
     return () => unsub();

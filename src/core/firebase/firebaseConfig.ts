@@ -1380,9 +1380,10 @@ export const FirestoreEngine = {
     const initialMap = readLocalCollection<T>(collectionName);
     callback(filterCollectionByDatabaseRLS(collectionName, Object.values(initialMap)));
 
-    // Trigger background cloud sync when subscribing to core, exit, leave balance, or salary slip collections
+    // Trigger background cloud sync when subscribing to core, settings, exit, leave balance, or salary slip collections
     if (
       collectionName === 'employees' ||
+      collectionName === 'app_settings' ||
       collectionName === 'showup_exit_requests' ||
       collectionName === 'showup_salary_slips' ||
       collectionName === 'showup_leave_balances' ||

@@ -32,6 +32,7 @@ import { FirestoreEngine } from '../../core/firebase/firebaseConfig';
 import { PermissionsService } from '../../core/services/permissionsService';
 import { AuditService } from '../../core/services/auditService';
 import {
+  DEFAULT_OFFICE_LOCATION_CONFIG,
   DEFAULT_OFFICE_RADIUS_METERS,
   evaluateAttendanceLocation,
   normalizeLocationStatus,
@@ -106,19 +107,17 @@ export const AdminGpsDashboard: React.FC<{
     const unsubOffice = FirestoreEngine.subscribeCollection<any>(
       'app_settings',
       (items) => {
-        const found: OfficeLocationConfig | undefined = items.find(
-          (i) => i.id === 'office_location'
+        const found: OfficeLocationConfig =
+          items.find((i) => i.id === 'office_location') ||
+          DEFAULT_OFFICE_LOCATION_CONFIG;
+        setOfficeLocation(found);
+        setOfficeNameInput(found.officeName || 'Grattitude Synergy HQ');
+        setOfficeLatInput(String(found.latitude));
+        setOfficeLngInput(String(found.longitude));
+        setOfficeRadiusInput(
+          found.radiusMeters || DEFAULT_OFFICE_RADIUS_METERS
         );
-        if (found) {
-          setOfficeLocation(found);
-          setOfficeNameInput(found.officeName || 'Grattitude Synergy HQ');
-          setOfficeLatInput(String(found.latitude));
-          setOfficeLngInput(String(found.longitude));
-          setOfficeRadiusInput(
-            found.radiusMeters || DEFAULT_OFFICE_RADIUS_METERS
-          );
-          setOfficeAccuracy(found.accuracy);
-        }
+        setOfficeAccuracy(found.accuracy);
       }
     );
     return () => unsubOffice();
@@ -363,23 +362,24 @@ export const AdminGpsDashboard: React.FC<{
         };
 
     if (checkIn) {
-      const liveEval = officeLocation
-        ? evaluateAttendanceLocation(checkIn, officeLocation)
-        : null;
+      const liveEval = evaluateAttendanceLocation(
+        checkIn,
+        officeLocation || DEFAULT_OFFICE_LOCATION_CONFIG
+      );
       return {
         timestamp,
         status: normalizeLocationStatus(
-          rec.checkInLocationStatus ||
+          liveEval.locationStatus ||
+            rec.checkInLocationStatus ||
             rec.locationStatus ||
             checkIn.locationStatus ||
-            liveEval?.locationStatus ||
             'Outside Office'
         ),
         distanceMeters:
+          liveEval.distanceFromOfficeMeters ??
           rec.checkInDistanceFromOfficeMeters ??
           rec.distanceFromOfficeMeters ??
-          checkIn.distanceFromOfficeMeters ??
-          liveEval?.distanceFromOfficeMeters,
+          checkIn.distanceFromOfficeMeters,
         device,
       };
     }
@@ -437,22 +437,23 @@ export const AdminGpsDashboard: React.FC<{
         };
 
     if (checkOut) {
-      const liveEval = officeLocation
-        ? evaluateAttendanceLocation(checkOut, officeLocation)
-        : null;
+      const liveEval = evaluateAttendanceLocation(
+        checkOut,
+        officeLocation || DEFAULT_OFFICE_LOCATION_CONFIG
+      );
       return {
         hasCheckedOut: true,
         timestamp,
         status: normalizeLocationStatus(
-          rec.checkOutLocationStatus ||
+          liveEval.locationStatus ||
+            rec.checkOutLocationStatus ||
             checkOut.locationStatus ||
-            liveEval?.locationStatus ||
             'Outside Office'
         ),
         distanceMeters:
+          liveEval.distanceFromOfficeMeters ??
           rec.checkOutDistanceFromOfficeMeters ??
-          checkOut.distanceFromOfficeMeters ??
-          liveEval?.distanceFromOfficeMeters,
+          checkOut.distanceFromOfficeMeters,
         device,
       };
     }

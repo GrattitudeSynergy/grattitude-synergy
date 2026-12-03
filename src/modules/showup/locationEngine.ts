@@ -21,6 +21,21 @@ const EARTH_RADIUS_METERS = 6371000;
 export const DEFAULT_OFFICE_RADIUS_METERS = 150;
 
 /**
+ * Default Grattitude Synergy HQ Office Location (Vishal Nagar, Pune 411027).
+ * Used as fallback if app_settings/office_location has not yet synced to an
+ * employee's browser; Admin updates in app_settings/office_location always take precedence.
+ */
+export const DEFAULT_OFFICE_LOCATION_CONFIG: OfficeLocationConfig = {
+  id: 'office_location',
+  officeName: 'Grattitude Synergy HQ',
+  latitude: 18.587407,
+  longitude: 73.783111,
+  radiusMeters: DEFAULT_OFFICE_RADIUS_METERS,
+  updatedBy: 'Corporate Super Admin',
+  updatedAt: '2026-11-30T04:47:26.246Z',
+};
+
+/**
  * Normalizes legacy 'Office' status values to 'In Office'.
  */
 export function normalizeLocationStatus(
@@ -79,7 +94,7 @@ export function calculateDistanceMeters(
  * - Otherwise -> 'Outside Office'
  */
 export function evaluateAttendanceLocation(
-  coords: { latitude: number; longitude: number } | null | undefined,
+  coords: { latitude: number; longitude: number; accuracy?: number } | null | undefined,
   officeConfig: OfficeLocationConfig | null | undefined
 ): {
   locationStatus: NormalizedLocationStatus;
@@ -96,33 +111,39 @@ export function evaluateAttendanceLocation(
     };
   }
 
-  if (
-    !officeConfig ||
-    !Number.isFinite(officeConfig.latitude) ||
-    !Number.isFinite(officeConfig.longitude)
-  ) {
-    return {
-      locationStatus: 'Outside Office',
-      distanceFromOfficeMeters: undefined,
-    };
-  }
+  const effectiveOffice =
+    officeConfig &&
+    Number.isFinite(officeConfig.latitude) &&
+    Number.isFinite(officeConfig.longitude)
+      ? officeConfig
+      : DEFAULT_OFFICE_LOCATION_CONFIG;
 
   const radius =
-    Number.isFinite(officeConfig.radiusMeters) && officeConfig.radiusMeters > 0
-      ? officeConfig.radiusMeters
+    Number.isFinite(effectiveOffice.radiusMeters) &&
+    effectiveOffice.radiusMeters > 0
+      ? effectiveOffice.radiusMeters
       : DEFAULT_OFFICE_RADIUS_METERS;
 
   const distance = Math.round(
     calculateDistanceMeters(
       coords.latitude,
       coords.longitude,
-      officeConfig.latitude,
-      officeConfig.longitude
+      effectiveOffice.latitude,
+      effectiveOffice.longitude
     )
   );
 
+  // Account for indoor / laptop Wi-Fi GPS accuracy drift (capped at 120m so remote IPs never falsely match)
+  const accuracyBuffer =
+    coords.accuracy !== undefined &&
+    Number.isFinite(coords.accuracy) &&
+    coords.accuracy > 0
+      ? Math.min(Math.round(coords.accuracy), 120)
+      : 0;
+  const effectiveRadius = radius + accuracyBuffer;
+
   return {
-    locationStatus: distance <= radius ? 'In Office' : 'Outside Office',
+    locationStatus: distance <= effectiveRadius ? 'In Office' : 'Outside Office',
     distanceFromOfficeMeters: distance,
   };
 }
