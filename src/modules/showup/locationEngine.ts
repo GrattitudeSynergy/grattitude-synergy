@@ -21,6 +21,27 @@ const EARTH_RADIUS_METERS = 6371000;
 export const DEFAULT_OFFICE_RADIUS_METERS = 150;
 
 /**
+ * Maximum acceptable GPS accuracy (in meters) to reliably distinguish
+ * "In Office" vs "Outside Office".
+ * Any reading with accuracy > 1000m (e.g., Windows/Chrome 50,000m ISP IP-centroid
+ * fallback) is too coarse to determine office presence and must be classified as
+ * "Location Unavailable" rather than falsely marking an employee "Outside Office".
+ */
+export const MAX_RELIABLE_GPS_ACCURACY_METERS = 1000;
+
+/**
+ * Ideal accuracy threshold (in meters) at which watchPosition can immediately stop
+ * waiting and accept the GPS/Wi-Fi lock.
+ */
+export const TARGET_GPS_LOCK_ACCURACY_METERS = 200;
+
+/**
+ * Maximum indoor/laptop GPS drift buffer (in meters) added on top of the configured
+ * office radius when the device reports a valid Wi-Fi/GPS accuracy reading.
+ */
+export const MAX_ACCURACY_DRIFT_BUFFER_METERS = 150;
+
+/**
  * Default Grattitude Synergy HQ Office Location (Vishal Nagar, Pune 411027).
  * Used as fallback if app_settings/office_location has not yet synced to an
  * employee's browser; Admin updates in app_settings/office_location always take precedence.
@@ -85,12 +106,48 @@ export function calculateDistanceMeters(
   return EARTH_RADIUS_METERS * c;
 }
 
+export interface GpsFixSample {
+  latitude: number;
+  longitude: number;
+  accuracy: number;
+}
+
+/**
+ * Selects the sharpest (lowest accuracy radius) valid GPS sample from a list of
+ * readings captured during a short watchPosition lock window.
+ */
+export function selectBestGpsFix(samples: GpsFixSample[]): GpsFixSample | null {
+  const valid = samples.filter(
+    (s) =>
+      s &&
+      Number.isFinite(s.latitude) &&
+      Number.isFinite(s.longitude) &&
+      Math.abs(s.latitude) <= 90 &&
+      Math.abs(s.longitude) <= 180 &&
+      !(s.latitude === 0 && s.longitude === 0)
+  );
+  if (valid.length === 0) return null;
+
+  return valid.reduce((best, curr) => {
+    const bestAcc =
+      Number.isFinite(best.accuracy) && best.accuracy > 0
+        ? best.accuracy
+        : Number.POSITIVE_INFINITY;
+    const currAcc =
+      Number.isFinite(curr.accuracy) && curr.accuracy > 0
+        ? curr.accuracy
+        : Number.POSITIVE_INFINITY;
+    return currAcc < bestAcc ? curr : best;
+  });
+}
+
 /**
  * Evaluates whether a set of GPS coordinates falls inside the configured
  * office geofence radius.
  * - If coordinates are missing/invalid -> 'Location Unavailable'
- * - If office location is not yet configured -> 'Outside Office' (never assumes In Office)
- * - If distance <= configured radius -> 'In Office'
+ * - If accuracy > 1000m (e.g. 50,000m ISP IP-centroid fallback) and outside radius ->
+ *   'Location Unavailable' with lowAccuracyReason (never falsely marks 'Outside Office')
+ * - If distance <= configured radius + min(accuracy, 150m) -> 'In Office'
  * - Otherwise -> 'Outside Office'
  */
 export function evaluateAttendanceLocation(
@@ -99,11 +156,16 @@ export function evaluateAttendanceLocation(
 ): {
   locationStatus: NormalizedLocationStatus;
   distanceFromOfficeMeters?: number;
+  isLowAccuracyFallback?: boolean;
+  lowAccuracyReason?: string;
 } {
   if (
     !coords ||
     !Number.isFinite(coords.latitude) ||
-    !Number.isFinite(coords.longitude)
+    !Number.isFinite(coords.longitude) ||
+    Math.abs(coords.latitude) > 90 ||
+    Math.abs(coords.longitude) > 180 ||
+    (coords.latitude === 0 && coords.longitude === 0)
   ) {
     return {
       locationStatus: 'Location Unavailable',
@@ -133,12 +195,30 @@ export function evaluateAttendanceLocation(
     )
   );
 
-  // Account for indoor / laptop Wi-Fi GPS accuracy drift (capped at 120m so remote IPs never falsely match)
-  const accuracyBuffer =
+  const reportedAccuracy =
     coords.accuracy !== undefined &&
     Number.isFinite(coords.accuracy) &&
     coords.accuracy > 0
-      ? Math.min(Math.round(coords.accuracy), 120)
+      ? Math.round(coords.accuracy)
+      : 0;
+
+  // Reject coarse city-level ISP IP-geolocation fallbacks (e.g., ±50,000m) when outside radius
+  if (
+    reportedAccuracy > MAX_RELIABLE_GPS_ACCURACY_METERS &&
+    distance > radius
+  ) {
+    return {
+      locationStatus: 'Location Unavailable',
+      distanceFromOfficeMeters: distance,
+      isLowAccuracyFallback: true,
+      lowAccuracyReason: `Unreliable IP-level location (±${reportedAccuracy.toLocaleString()}m accuracy). Please enable Device Location Services & Wi-Fi positioning for accurate office verification.`,
+    };
+  }
+
+  // Account for indoor / laptop Wi-Fi GPS accuracy drift (capped at 150m)
+  const accuracyBuffer =
+    reportedAccuracy > 0
+      ? Math.min(reportedAccuracy, MAX_ACCURACY_DRIFT_BUFFER_METERS)
       : 0;
   const effectiveRadius = radius + accuracyBuffer;
 

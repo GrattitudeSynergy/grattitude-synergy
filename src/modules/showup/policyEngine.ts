@@ -276,18 +276,8 @@ export const PolicyEngine = {
         )
         .reduce((s, t) => s + t.amount, 0);
 
-    const cslMonthlyCredits =
-      balanceDoc?.cslMonthlyCredits ??
-      (txList.some(
-        (t) => t.section === 'CSL' && t.transactionType === 'MONTHLY_CREDIT'
-      )
-        ? txList
-            .filter(
-              (t) =>
-                t.section === 'CSL' && t.transactionType === 'MONTHLY_CREDIT'
-            )
-            .reduce((s, t) => s + t.amount, 0)
-        : 1.0);
+    // Monthly CSL accrual is disabled (no 1.0 CSL credited per month)
+    const cslMonthlyCredits = 0;
 
     const lateMarksCount = balanceDoc?.lateMarksCount || 0;
     const cslLateDeductions =

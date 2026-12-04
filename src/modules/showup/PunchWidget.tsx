@@ -11,10 +11,13 @@ import { FirestoreEngine } from '../../core/firebase/firebaseConfig';
 import { PolicyEngine, formatTime12Hour } from './policyEngine';
 import {
   DEFAULT_OFFICE_LOCATION_CONFIG,
+  TARGET_GPS_LOCK_ACCURACY_METERS,
+  selectBestGpsFix,
   evaluateAttendanceLocation,
   detectAttendanceDevice,
   normalizeLocationStatus,
   isSecureGeolocationContext,
+  type GpsFixSample,
 } from './locationEngine';
 import type {
   Employee,
@@ -170,25 +173,6 @@ export const PunchWidget: React.FC<{
         return;
       }
 
-      const handleSuccess = (pos: GeolocationPosition) => {
-        setPermissionState('granted');
-        try {
-          localStorage.setItem(GEO_PERMISSION_STORAGE_KEY, 'granted');
-        } catch {
-          // Ignore
-        }
-        resolve({
-          latitude: pos.coords.latitude,
-          longitude: pos.coords.longitude,
-          accuracy: Math.round(pos.coords.accuracy || 0),
-          date: todayStr,
-          timestamp: isoTimestamp,
-          punchType,
-          deviceType: deviceInfo.deviceType,
-          deviceInfo,
-        });
-      };
-
       const handleFinalError = (err: GeolocationPositionError) => {
         if (err.code === err.PERMISSION_DENIED) {
           setPermissionState('denied');
@@ -223,29 +207,125 @@ export const PunchWidget: React.FC<{
         }
       };
 
-      // Step 1: Request high-accuracy GPS position (ideal for mobile & GPS-equipped laptops)
-      navigator.geolocation.getCurrentPosition(
-        handleSuccess,
+      const samples: GpsFixSample[] = [];
+      let settled = false;
+      let watchId: number | null = null;
+      let windowTimer: ReturnType<typeof setTimeout> | null = null;
+
+      const cleanup = () => {
+        if (watchId !== null) {
+          try {
+            navigator.geolocation.clearWatch(watchId);
+          } catch {
+            // Ignore cleanup error
+          }
+          watchId = null;
+        }
+        if (windowTimer !== null) {
+          clearTimeout(windowTimer);
+          windowTimer = null;
+        }
+      };
+
+      const finishWithSample = (sample: GpsFixSample) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        setPermissionState('granted');
+        try {
+          localStorage.setItem(GEO_PERMISSION_STORAGE_KEY, 'granted');
+        } catch {
+          // Ignore
+        }
+        resolve({
+          latitude: sample.latitude,
+          longitude: sample.longitude,
+          accuracy: Math.round(sample.accuracy || 0),
+          date: todayStr,
+          timestamp: isoTimestamp,
+          punchType,
+          deviceType: deviceInfo.deviceType,
+          deviceInfo,
+        });
+      };
+
+      const finishWithError = (err: GeolocationPositionError) => {
+        if (settled) return;
+        const bestSoFar = selectBestGpsFix(samples);
+        if (bestSoFar) {
+          finishWithSample(bestSoFar);
+          return;
+        }
+        settled = true;
+        cleanup();
+        handleFinalError(err);
+      };
+
+      // Hard 6.5s sampling window: accepts immediately if accuracy <= 200m,
+      // otherwise waits briefly so coarse 50km IP fixes can refine into Wi-Fi/GPS locks.
+      windowTimer = setTimeout(() => {
+        if (settled) return;
+        const best = selectBestGpsFix(samples);
+        if (best) {
+          finishWithSample(best);
+          return;
+        }
+        cleanup();
+        // Final low-accuracy fallback attempt if watchPosition emitted nothing
+        navigator.geolocation.getCurrentPosition(
+          (pos) =>
+            finishWithSample({
+              latitude: pos.coords.latitude,
+              longitude: pos.coords.longitude,
+              accuracy: Math.round(pos.coords.accuracy || 0),
+            }),
+          (err) => {
+            if (!settled) {
+              settled = true;
+              handleFinalError(err);
+            }
+          },
+          {
+            enableHighAccuracy: false,
+            timeout: 8000,
+            maximumAge: 0,
+          }
+        );
+      }, 6500);
+
+      watchId = navigator.geolocation.watchPosition(
+        (pos) => {
+          const sample: GpsFixSample = {
+            latitude: pos.coords.latitude,
+            longitude: pos.coords.longitude,
+            accuracy: Math.round(pos.coords.accuracy || 0),
+          };
+          samples.push(sample);
+          if (
+            sample.accuracy > 0 &&
+            sample.accuracy <= TARGET_GPS_LOCK_ACCURACY_METERS
+          ) {
+            finishWithSample(sample);
+          }
+        },
         (err) => {
-          // If permission was explicitly denied, fail immediately without re-prompting
           if (err.code === err.PERMISSION_DENIED) {
+            settled = true;
+            cleanup();
             handleFinalError(err);
             return;
           }
-          // Step 2: Fallback for laptops/desktops where hardware GPS times out or is unavailable
-          navigator.geolocation.getCurrentPosition(
-            handleSuccess,
-            handleFinalError,
-            {
-              enableHighAccuracy: false,
-              timeout: 12000,
-              maximumAge: 30000,
-            }
-          );
+          // Non-fatal GPS error during watch: resolve with best sample if available, else wait for fallback
+          const bestSoFar = selectBestGpsFix(samples);
+          if (bestSoFar && bestSoFar.accuracy <= TARGET_GPS_LOCK_ACCURACY_METERS) {
+            finishWithSample(bestSoFar);
+          } else if (err.code === err.POSITION_UNAVAILABLE && samples.length === 0) {
+            finishWithError(err);
+          }
         },
         {
           enableHighAccuracy: true,
-          timeout: 8000,
+          timeout: 10000,
           maximumAge: 0,
         }
       );
@@ -278,6 +358,10 @@ export const PunchWidget: React.FC<{
     try {
       const locEval = evaluateAttendanceLocation(capturedGps, officeLocation);
       const locationStatus: NormalizedLocationStatus = locEval.locationStatus;
+      if (locEval.isLowAccuracyFallback && locEval.lowAccuracyReason) {
+        locationUnavailableReason = locEval.lowAccuracyReason;
+        setGpsError(locEval.lowAccuracyReason);
+      }
       const enrichedGps: AttendanceGeoLocation | undefined = capturedGps
         ? {
             ...capturedGps,

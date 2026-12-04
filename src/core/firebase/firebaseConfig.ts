@@ -863,15 +863,18 @@ function mergeLeaveBalanceRecord(existing: any, incoming: any): any {
     primary.elMonthlyCredits ?? 0,
     secondary.elMonthlyCredits ?? 0
   );
-  const cslMonthlyCredits = Math.max(
-    primary.cslMonthlyCredits ?? 0,
-    secondary.cslMonthlyCredits ?? 0
-  );
+  // Monthly CSL accrual is disabled; remove any previously allocated monthly CSL credits
+  const cslMonthlyCredits = 0;
 
-  // Merge transactions uniquely by id
+  // Merge transactions uniquely by id (stripping legacy monthly CSL credits)
   const txMap = new Map<string, any>();
   for (const tx of [...(secondary.transactions || []), ...(primary.transactions || [])]) {
-    if (tx?.id) txMap.set(tx.id, tx);
+    if (
+      tx?.id &&
+      !(tx.section === 'CSL' && tx.transactionType === 'MONTHLY_CREDIT')
+    ) {
+      txMap.set(tx.id, tx);
+    }
   }
 
   return {

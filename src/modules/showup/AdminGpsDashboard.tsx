@@ -380,6 +380,10 @@ export const AdminGpsDashboard: React.FC<{
           rec.checkInDistanceFromOfficeMeters ??
           rec.distanceFromOfficeMeters ??
           checkIn.distanceFromOfficeMeters,
+        unavailableReason:
+          liveEval.lowAccuracyReason ||
+          rec.checkInLocationUnavailableReason ||
+          rec.locationUnavailableReason,
         device,
       };
     }
@@ -454,6 +458,8 @@ export const AdminGpsDashboard: React.FC<{
           liveEval.distanceFromOfficeMeters ??
           rec.checkOutDistanceFromOfficeMeters ??
           checkOut.distanceFromOfficeMeters,
+        unavailableReason:
+          liveEval.lowAccuracyReason || rec.checkOutLocationUnavailableReason,
         device,
       };
     }

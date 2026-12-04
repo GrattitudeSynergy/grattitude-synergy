@@ -1041,11 +1041,11 @@ export async function initializeSeedData(): Promise<void> {
           elUsed: 0,
           elAvailable: 1.5,
           cslOpeningBalance: 0,
-          cslMonthlyCredits: 1.0,
+          cslMonthlyCredits: 0,
           cslUsed: 0,
           cslLateDeductions: 0,
           cslLapsedAtYearEnd: 0,
-          cslAvailable: 1.0,
+          cslAvailable: 0,
           lastAccruedMonth: new Date().toISOString().slice(0, 7),
           lastYearEndProcessed: new Date().getFullYear(),
           lateMarksCount: 0,
@@ -1063,21 +1063,6 @@ export async function initializeSeedData(): Promise<void> {
               effectiveDate: `${new Date().toISOString().slice(0, 7)}-01`,
               monthKey: new Date().toISOString().slice(0, 7),
               remark: `Automated monthly EL accrual (+1.5 EL for ${new Date().toISOString().slice(0, 7)})`,
-              createdBy: 'HRMS Accrual Engine',
-              createdAt: '2026-11-01T00:00:00.000Z',
-            },
-            {
-              id: `tx_init_csl_${seedEmp.id}`,
-              employeeId: seedEmp.id,
-              employeeName: seedEmp.name,
-              section: 'CSL',
-              leaveType: 'CSL',
-              transactionType: 'MONTHLY_CREDIT',
-              amount: 1.0,
-              balanceAfter: 1.0,
-              effectiveDate: `${new Date().toISOString().slice(0, 7)}-01`,
-              monthKey: new Date().toISOString().slice(0, 7),
-              remark: `Automated monthly CSL accrual (+1.0 CSL for ${new Date().toISOString().slice(0, 7)})`,
               createdBy: 'HRMS Accrual Engine',
               createdAt: '2026-11-01T00:00:00.000Z',
             },
@@ -1155,6 +1140,45 @@ export async function initializeSeedData(): Promise<void> {
       SEED_GRATTITUDE_ACCOUNTS_ACCESS,
       { skipCloudPush: true }
     );
+  }
+
+  // Remove any previously allocated monthly CSL credits from every employee's leave balance quota
+  const allLeaveBalances = await FirestoreEngine.getCollection<any>('showup_leave_balances');
+  for (const bal of allLeaveBalances) {
+    const hasMonthlyCslTx = Array.isArray(bal.transactions) &&
+      bal.transactions.some((t: any) => t?.section === 'CSL' && t?.transactionType === 'MONTHLY_CREDIT');
+    if ((bal.cslMonthlyCredits ?? 0) > 0 || hasMonthlyCslTx) {
+      const cleanedTx = Array.isArray(bal.transactions)
+        ? bal.transactions.filter(
+            (t: any) => !(t?.section === 'CSL' && t?.transactionType === 'MONTHLY_CREDIT')
+          )
+        : [];
+      const nextCsl = Math.max(
+        0,
+        Math.round(
+          ((bal.cslOpeningBalance ?? 0) -
+            (bal.cslUsed ?? 0) -
+            (bal.lateLeaveDeducted ?? 0)) *
+            100
+        ) / 100
+      );
+      await FirestoreEngine.setDocument(
+        'showup_leave_balances',
+        bal.id,
+        {
+          ...bal,
+          balances: {
+            ...(bal.balances || {}),
+            CSL: nextCsl,
+          },
+          cslMonthlyCredits: 0,
+          cslAvailable: nextCsl,
+          transactions: cleanedTx,
+          updatedAt: new Date().toISOString(),
+        },
+        { skipCloudPush: true }
+      );
+    }
   }
 
   // Synchronize with Central Cloud Database & Local Server to pull any new employees or password updates

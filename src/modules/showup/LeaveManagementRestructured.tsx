@@ -224,7 +224,7 @@ export const LeaveManagementRestructured: React.FC<
         employeeId: currentEmployee.id,
         balances: {},
         elMonthlyCredits: 1.5,
-        cslMonthlyCredits: 1.0,
+        cslMonthlyCredits: 0,
         lateMarksCount: 0,
         lateLeaveDeducted: 0,
         transactions: [],
@@ -237,6 +237,10 @@ export const LeaveManagementRestructured: React.FC<
       elOpeningBalance: openingEl,
       elCarriedForward,
       cslOpeningBalance: openingCsl,
+      cslMonthlyCredits: 0,
+      transactions: (myBalanceDoc?.transactions || []).filter(
+        (t) => !(t.section === 'CSL' && t.transactionType === 'MONTHLY_CREDIT')
+      ),
     };
   }, [myBalanceDoc, myOpeningDoc, currentEmployee.id]);
 
@@ -262,92 +266,54 @@ export const LeaveManagementRestructured: React.FC<
 
   useEffect(() => {
     if (!myBalanceDoc) return;
-    const txList = myBalanceDoc.transactions || [];
+    const txList = (myBalanceDoc.transactions || []).filter(
+      (t) => !(t.section === 'CSL' && t.transactionType === 'MONTHLY_CREDIT')
+    );
     const hasElThisMonth = txList.some(
       (t) =>
         t.section === 'EL' &&
         t.transactionType === 'MONTHLY_CREDIT' &&
         t.monthKey === currentMonthKey
     );
-    const hasCslThisMonth = txList.some(
-      (t) =>
-        t.section === 'CSL' &&
-        t.transactionType === 'MONTHLY_CREDIT' &&
-        t.monthKey === currentMonthKey
-    );
 
-    if (
-      myBalanceDoc.lastAccruedMonth !== currentMonthKey &&
-      (!hasElThisMonth || !hasCslThisMonth)
-    ) {
+    if (myBalanceDoc.lastAccruedMonth !== currentMonthKey && !hasElThisMonth) {
       const nextTx = [...txList];
-      let nextElCredits = myBalanceDoc.elMonthlyCredits ?? 0;
-      let nextCslCredits = myBalanceDoc.cslMonthlyCredits ?? 0;
+      const nextElCredits =
+        Math.round(((myBalanceDoc.elMonthlyCredits ?? 0) + 1.5) * 100) / 100;
       const effOpeningEl =
         myOpeningDoc?.openingEL ?? myBalanceDoc.elOpeningBalance ?? 0;
       const effCarriedForward = myBalanceDoc.elCarriedForward ?? 0;
-      const effOpeningCsl =
-        myOpeningDoc?.openingCSL ?? myBalanceDoc.cslOpeningBalance ?? 0;
 
-      if (!hasElThisMonth) {
-        nextElCredits = Math.round((nextElCredits + 1.5) * 100) / 100;
-        nextTx.unshift({
-          id: `tx_el_${currentEmployee.id}_${currentMonthKey}`,
-          employeeId: currentEmployee.id,
-          employeeName: currentEmployee.name,
-          section: 'EL',
-          leaveType: 'EL',
-          transactionType: 'MONTHLY_CREDIT',
-          amount: 1.5,
-          balanceAfter:
-            Math.round(
-              (effOpeningEl +
-                nextElCredits +
-                effCarriedForward -
-                (myBalanceDoc.elUsed || 0)) *
-                100
-            ) / 100,
-          effectiveDate: `${currentMonthKey}-01`,
-          monthKey: currentMonthKey,
-          remark: `Automated monthly EL credit (+1.5 EL for ${currentMonthKey})`,
-          createdBy: 'HRMS Monthly Accrual Engine',
-          createdAt: new Date().toISOString(),
-        });
-      }
+      nextTx.unshift({
+        id: `tx_el_${currentEmployee.id}_${currentMonthKey}`,
+        employeeId: currentEmployee.id,
+        employeeName: currentEmployee.name,
+        section: 'EL',
+        leaveType: 'EL',
+        transactionType: 'MONTHLY_CREDIT',
+        amount: 1.5,
+        balanceAfter:
+          Math.round(
+            (effOpeningEl +
+              nextElCredits +
+              effCarriedForward -
+              (myBalanceDoc.elUsed || 0)) *
+              100
+          ) / 100,
+        effectiveDate: `${currentMonthKey}-01`,
+        monthKey: currentMonthKey,
+        remark: `Automated monthly EL credit (+1.5 EL for ${currentMonthKey})`,
+        createdBy: 'HRMS Monthly Accrual Engine',
+        createdAt: new Date().toISOString(),
+      });
 
-      if (!hasCslThisMonth) {
-        nextCslCredits = Math.round((nextCslCredits + 1.0) * 100) / 100;
-        nextTx.unshift({
-          id: `tx_csl_${currentEmployee.id}_${currentMonthKey}`,
-          employeeId: currentEmployee.id,
-          employeeName: currentEmployee.name,
-          section: 'CSL',
-          leaveType: 'CSL',
-          transactionType: 'MONTHLY_CREDIT',
-          amount: 1.0,
-          balanceAfter:
-            Math.round(
-              (effOpeningCsl +
-                nextCslCredits -
-                (myBalanceDoc.cslUsed || 0) -
-                (myBalanceDoc.lateLeaveDeducted || 0)) *
-                100
-            ) / 100,
-          effectiveDate: `${currentMonthKey}-01`,
-          monthKey: currentMonthKey,
-          remark: `Automated monthly CSL credit (+1.0 CSL for ${currentMonthKey})`,
-          createdBy: 'HRMS Monthly Accrual Engine',
-          createdAt: new Date().toISOString(),
-        });
-      }
-
-      // Use updateDocument so monthly auto-accrual never overwrites Admin's Opening / Carryforward balances
+      // Use updateDocument so monthly auto-accrual never overwrites Admin's Opening balances
       void FirestoreEngine.updateDocument<ShowupLeaveBalance>(
         'showup_leave_balances',
         myBalanceDoc.id,
         {
           elMonthlyCredits: nextElCredits,
-          cslMonthlyCredits: nextCslCredits,
+          cslMonthlyCredits: 0,
           lastAccruedMonth: currentMonthKey,
           transactions: nextTx,
           updatedAt: new Date().toISOString(),
@@ -901,13 +867,15 @@ export const LeaveManagementRestructured: React.FC<
     );
   };
 
-  // Admin: Run Monthly Accrual Batch (+1.5 EL and +1.0 CSL) or Year-End Carry-Forward / Lapse
+  // Admin: Run Monthly Accrual Batch (+1.5 EL only — no monthly CSL credit)
   const handleAdminRunAccrualForMonth = async (targetMonthKey: string) => {
     let creditedCount = 0;
     for (const emp of employees) {
       if (emp.status === 'Inactive' || emp.status === 'Exited') continue;
       const empBal = leaveBalances.find((b) => b.employeeId === emp.id);
-      const txList = [...(empBal?.transactions || [])];
+      const txList = (empBal?.transactions || []).filter(
+        (t) => !(t.section === 'CSL' && t.transactionType === 'MONTHLY_CREDIT')
+      );
 
       const alreadyEl = txList.some(
         (t) =>
@@ -915,67 +883,41 @@ export const LeaveManagementRestructured: React.FC<
           t.transactionType === 'MONTHLY_CREDIT' &&
           t.monthKey === targetMonthKey
       );
-      const alreadyCsl = txList.some(
-        (t) =>
-          t.section === 'CSL' &&
-          t.transactionType === 'MONTHLY_CREDIT' &&
-          t.monthKey === targetMonthKey
-      );
 
-      if (alreadyEl && alreadyCsl) continue;
+      if (alreadyEl) continue;
 
       const nextElCredits =
-        Math.round(
-          ((empBal?.elMonthlyCredits ?? 0) + (alreadyEl ? 0 : 1.5)) * 100
-        ) / 100;
-      const nextCslCredits =
-        Math.round(
-          ((empBal?.cslMonthlyCredits ?? 0) + (alreadyCsl ? 0 : 1.0)) * 100
-        ) / 100;
+        Math.round(((empBal?.elMonthlyCredits ?? 0) + 1.5) * 100) / 100;
 
-      if (!alreadyEl) {
-        txList.unshift({
-          id: `tx_el_${emp.id}_${targetMonthKey}`,
-          employeeId: emp.id,
-          employeeName: emp.name,
-          section: 'EL',
-          leaveType: 'EL',
-          transactionType: 'MONTHLY_CREDIT',
-          amount: 1.5,
-          balanceAfter:
-            (empBal?.elOpeningBalance || 0) +
-            nextElCredits +
-            (empBal?.elCarriedForward || 0) -
-            (empBal?.elUsed || 0),
-          effectiveDate: `${targetMonthKey}-01`,
-          monthKey: targetMonthKey,
-          remark: `Monthly EL accrual (+1.5 EL for ${targetMonthKey})`,
-          createdBy: currentEmployee.name,
-          createdAt: new Date().toISOString(),
-        });
-      }
+      txList.unshift({
+        id: `tx_el_${emp.id}_${targetMonthKey}`,
+        employeeId: emp.id,
+        employeeName: emp.name,
+        section: 'EL',
+        leaveType: 'EL',
+        transactionType: 'MONTHLY_CREDIT',
+        amount: 1.5,
+        balanceAfter:
+          (empBal?.elOpeningBalance || 0) +
+          nextElCredits +
+          (empBal?.elCarriedForward || 0) -
+          (empBal?.elUsed || 0),
+        effectiveDate: `${targetMonthKey}-01`,
+        monthKey: targetMonthKey,
+        remark: `Monthly EL accrual (+1.5 EL for ${targetMonthKey})`,
+        createdBy: currentEmployee.name,
+        createdAt: new Date().toISOString(),
+      });
 
-      if (!alreadyCsl) {
-        txList.unshift({
-          id: `tx_csl_${emp.id}_${targetMonthKey}`,
-          employeeId: emp.id,
-          employeeName: emp.name,
-          section: 'CSL',
-          leaveType: 'CSL',
-          transactionType: 'MONTHLY_CREDIT',
-          amount: 1.0,
-          balanceAfter:
-            (empBal?.cslOpeningBalance || 0) +
-            nextCslCredits -
+      const nextCslBalance = Math.max(
+        0,
+        Math.round(
+          ((empBal?.cslOpeningBalance || 0) -
             (empBal?.cslUsed || 0) -
-            (empBal?.lateLeaveDeducted || 0),
-          effectiveDate: `${targetMonthKey}-01`,
-          monthKey: targetMonthKey,
-          remark: `Monthly CSL accrual (+1.0 CSL for ${targetMonthKey})`,
-          createdBy: currentEmployee.name,
-          createdAt: new Date().toISOString(),
-        });
-      }
+            (empBal?.lateLeaveDeducted || 0)) *
+            100
+        ) / 100
+      );
 
       await FirestoreEngine.setDocument('showup_leave_balances', emp.id, {
         ...(empBal || {}),
@@ -988,14 +930,11 @@ export const LeaveManagementRestructured: React.FC<
             nextElCredits +
             (empBal?.elCarriedForward || 0) -
             (empBal?.elUsed || 0),
-          CSL:
-            (empBal?.cslOpeningBalance || 0) +
-            nextCslCredits -
-            (empBal?.cslUsed || 0) -
-            (empBal?.lateLeaveDeducted || 0),
+          CSL: nextCslBalance,
         },
         elMonthlyCredits: nextElCredits,
-        cslMonthlyCredits: nextCslCredits,
+        cslMonthlyCredits: 0,
+        cslAvailable: nextCslBalance,
         lastAccruedMonth: targetMonthKey,
         lateMarksCount: empBal?.lateMarksCount || 0,
         lateLeaveDeducted: empBal?.lateLeaveDeducted || 0,
@@ -1010,13 +949,13 @@ export const LeaveManagementRestructured: React.FC<
       actor: currentEmployee,
       targetId: targetMonthKey,
       targetType: 'ShowupLeaveBalanceBatch',
-      details: `Processed monthly accrual (+1.5 EL, +1.0 CSL) for ${creditedCount} employee(s) for ${targetMonthKey} without duplicating existing credits.`,
+      details: `Processed monthly EL accrual (+1.5 EL; no monthly CSL credit) for ${creditedCount} employee(s) for ${targetMonthKey}.`,
     });
 
     showToast(
       'success',
-      'Monthly Leave Accrual Processed',
-      `Credited +1.5 EL and +1.0 CSL for ${creditedCount} employee(s) for ${targetMonthKey} (zero duplicate credits).`
+      'Monthly EL Accrual Processed',
+      `Credited +1.5 EL for ${creditedCount} employee(s) for ${targetMonthKey} (no monthly CSL credited).`
     );
   };
 
@@ -1228,7 +1167,8 @@ export const LeaveManagementRestructured: React.FC<
     const prevTx = (empBal?.transactions || []).filter(
       (t) =>
         t.transactionType !== 'OPENING_BALANCE' &&
-        t.id !== `tx_open_cf_el_${emp.id}`
+        t.id !== `tx_open_cf_el_${emp.id}` &&
+        !(t.section === 'CSL' && t.transactionType === 'MONTHLY_CREDIT')
     );
 
     const nextElTotalAvailable = round2(
@@ -1261,11 +1201,14 @@ export const LeaveManagementRestructured: React.FC<
         leaveType: 'CSL',
         transactionType: 'OPENING_BALANCE',
         amount: openingRecord.openingCSL,
-        balanceAfter:
-          openingRecord.openingCSL +
-          (empBal?.cslMonthlyCredits ?? 1.0) -
-          (empBal?.cslUsed ?? 0) -
-          (empBal?.lateLeaveDeducted ?? 0),
+        balanceAfter: Math.max(
+          0,
+          round2(
+            openingRecord.openingCSL -
+              (empBal?.cslUsed ?? 0) -
+              (empBal?.lateLeaveDeducted ?? 0)
+          )
+        ),
         effectiveDate: effDate,
         remark: `Opening CSL Balance (${rem || 'Migration adjustment'})`,
         createdBy: currentEmployee.name,
@@ -1273,15 +1216,20 @@ export const LeaveManagementRestructured: React.FC<
       },
     ];
 
+    const nextCslAvailable = Math.max(
+      0,
+      round2(
+        openingRecord.openingCSL -
+          (empBal?.cslUsed ?? 0) -
+          (empBal?.lateLeaveDeducted ?? 0)
+      )
+    );
+
     const nextBalances: Record<string, number> = {
       ...(empBal?.balances || {}),
       ...normalizedAlMap,
       EL: nextElTotalAvailable,
-      CSL:
-        openingRecord.openingCSL +
-        (empBal?.cslMonthlyCredits ?? 1.0) -
-        (empBal?.cslUsed ?? 0) -
-        (empBal?.lateLeaveDeducted ?? 0),
+      CSL: nextCslAvailable,
     };
 
     await FirestoreEngine.setDocument('showup_leave_balances', emp.id, {
@@ -1293,7 +1241,8 @@ export const LeaveManagementRestructured: React.FC<
       elCarriedForward: preservedElCarriedForward,
       elMonthlyCredits: empBal?.elMonthlyCredits ?? 1.5,
       cslOpeningBalance: openingRecord.openingCSL,
-      cslMonthlyCredits: empBal?.cslMonthlyCredits ?? 1.0,
+      cslMonthlyCredits: 0,
+      cslAvailable: nextCslAvailable,
       lateMarksCount: empBal?.lateMarksCount || 0,
       lateLeaveDeducted: empBal?.lateLeaveDeducted || 0,
       transactions: [...openingTransactions, ...prevTx],
@@ -1340,17 +1289,31 @@ export const LeaveManagementRestructured: React.FC<
           (t) => t.id === `tx_open_cf_el_${empBal.id}`
         );
         const cleanedTx = (empBal.transactions || []).filter(
-          (t) => t.id !== `tx_open_cf_el_${empBal.id}`
+          (t) =>
+            t.id !== `tx_open_cf_el_${empBal.id}` &&
+            !(t.section === 'CSL' && t.transactionType === 'MONTHLY_CREDIT')
+        );
+        const nextCsl = Math.max(
+          0,
+          Math.round(
+            ((openRec.openingCSL ?? 0) -
+              (empBal.cslUsed ?? 0) -
+              (empBal.lateLeaveDeducted ?? 0)) *
+              100
+          ) / 100
         );
         await FirestoreEngine.setDocument('showup_leave_balances', empBal.id, {
           ...empBal,
           balances: {
             ...(empBal.balances || {}),
             ...nextOpeningAl,
+            CSL: nextCsl,
           },
           elOpeningBalance: openRec.openingEL,
           elCarriedForward: hadLegacyCfTx ? 0 : empBal.elCarriedForward ?? 0,
           cslOpeningBalance: openRec.openingCSL,
+          cslMonthlyCredits: 0,
+          cslAvailable: nextCsl,
           transactions: cleanedTx,
           updatedAt: nowIso,
         });
@@ -1512,7 +1475,7 @@ export const LeaveManagementRestructured: React.FC<
             </span>
           </div>
           <div className="text-[11px] text-neutral-500 mt-1">
-            +1.0 CSL/month • 3 Late Marks = -0.5 CSL
+            No monthly CSL credit • 3 Late Marks = -0.5 CSL
           </div>
         </button>
 
@@ -1579,7 +1542,7 @@ export const LeaveManagementRestructured: React.FC<
             <div className="text-xs">
               <span className="font-bold">Admin Leave Controls:</span> Configure
               Opening Leave Balances (Migration), Additional Leave (AL) rules,
-              and automated monthly accruals (+1.5 EL / +1.0 CSL).
+              and automated monthly EL accrual (+1.5 EL).
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -1599,7 +1562,7 @@ export const LeaveManagementRestructured: React.FC<
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-black text-white border border-neutral-600 hover:bg-neutral-800 transition-colors cursor-pointer"
             >
               <RefreshCw className="w-3.5 h-3.5" />
-              <span>Process {currentMonthKey} Accrual (+1.5 EL / +1 CSL)</span>
+              <span>Process {currentMonthKey} Accrual (+1.5 EL)</span>
             </button>
             <button
               type="button"
