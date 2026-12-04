@@ -50,6 +50,7 @@ import { LeaveManagementRestructured } from './LeaveManagementRestructured';
 import { EmployeeExitWorkflow } from './EmployeeExitWorkflow';
 import { EmployeeEventsCalendar } from './EmployeeEventsCalendar';
 import { AdminSalarySlipGenerator } from './AdminSalarySlipGenerator';
+import { AdminEmployeeMonitoring } from './AdminEmployeeMonitoring';
 import type {
   Employee,
   ShowupAttendanceRecord,
@@ -72,6 +73,7 @@ export const ShowUpModule: React.FC<{
   const { showToast } = useToast();
   const [activeTab, setActiveTab] = useState<
     | 'who-is-in-office'
+    | 'employee-monitoring'
     | 'monthly-register'
     | 'shift-management'
     | 'attendance'
@@ -106,6 +108,9 @@ export const ShowUpModule: React.FC<{
   >([]);
   const [payslips, setPayslips] = useState<ShowupPayslip[]>([]);
   const [documents, setDocuments] = useState<ShowupDocument[]>([]);
+  const [vaultInitialCategory, setVaultInitialCategory] = useState<
+    string | undefined
+  >(undefined);
   const [lockConfig, setLockConfig] = useState<CompensationLockConfig | null>(
     null
   );
@@ -811,7 +816,11 @@ export const ShowUpModule: React.FC<{
     : myOwnRegularizations.filter((r) => r.status === 'Pending').length;
 
   const visibleDocumentsCount = documents.filter(
-    (d) => isAdmin || d.employeeId === currentEmployee.id
+    (d) =>
+      isAdmin ||
+      d.employeeId === 'ALL_EMPLOYEES' ||
+      PermissionsService.normalizeEmpId(d.employeeId) ===
+        PermissionsService.normalizeEmpId(currentEmployee.id)
   ).length;
 
   const tabs = isAccountsProfile
@@ -841,6 +850,11 @@ export const ShowUpModule: React.FC<{
           {
             id: 'who-is-in-office',
             label: 'Who is in Office',
+            icon: <Users className="w-3.5 h-3.5" />,
+          },
+          {
+            id: 'employee-monitoring',
+            label: 'Employee Monitoring',
             icon: <Users className="w-3.5 h-3.5" />,
           },
           {
@@ -970,6 +984,18 @@ export const ShowUpModule: React.FC<{
         </div>
       )}
 
+      {/* TAB 0A: ADMIN EMPLOYEE MONITORING (STRICT ADMIN ONLY) */}
+      {activeTab === 'employee-monitoring' && isAdmin && (
+        <AdminEmployeeMonitoring
+          currentAdmin={currentEmployee}
+          employees={employees}
+          attendanceRecords={attendance}
+          leaveBalances={leaveBalances}
+          leaveRequests={leaveRequests}
+          documents={documents}
+        />
+      )}
+
       {/* TAB 0B: MONTHLY & PAST ATTENDANCE REGISTER (ALL EMPLOYEES — ADMIN) */}
       {activeTab === 'monthly-register' && isAdmin && (
         <div className="space-y-5">
@@ -1031,6 +1057,10 @@ export const ShowUpModule: React.FC<{
           policy={policy}
           leaveBalances={leaveBalances}
           leaveRequests={leaveRequests}
+          onOpenEmployeeDocuments={(category) => {
+            setVaultInitialCategory(category || 'Leave Calculation Summary');
+            setActiveTab('vault');
+          }}
         />
       )}
 
@@ -1410,11 +1440,13 @@ export const ShowUpModule: React.FC<{
         </div>
       )}
 
-      {/* TAB 5: DOCUMENT VAULT */}
+      {/* TAB 5: DOCUMENT VAULT (EMPLOYEE DOCUMENTS) */}
       {activeTab === 'vault' && (
         <DocumentVaultView
           currentEmployee={currentEmployee}
           documents={documents}
+          employees={employees}
+          initialCategoryFilter={vaultInitialCategory}
         />
       )}
 

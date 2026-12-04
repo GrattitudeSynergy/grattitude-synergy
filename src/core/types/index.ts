@@ -733,6 +733,7 @@ export type DocumentCategory =
   | 'Education Certificates'
   | 'Employment/Legal'
   | 'Identity/Tax'
+  | 'Leave Calculation Summary'
   | 'Other';
 
 export type DocumentVerificationStatus = 'Pending Verification' | 'Verified' | 'Rejected';

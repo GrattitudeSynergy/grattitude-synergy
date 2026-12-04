@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import {
   Calendar,
+  FileText,
   Plus,
   HeartPulse,
   Briefcase,
@@ -47,6 +48,7 @@ interface LeaveManagementRestructuredProps {
   policy: ShowupPolicyConfig;
   leaveBalances: ShowupLeaveBalance[];
   leaveRequests: ShowupLeaveRequest[];
+  onOpenEmployeeDocuments?: (category?: string) => void;
 }
 
 export const LeaveManagementRestructured: React.FC<
@@ -57,6 +59,7 @@ export const LeaveManagementRestructured: React.FC<
   policy,
   leaveBalances,
   leaveRequests,
+  onOpenEmployeeDocuments,
 }) => {
   const { showToast } = useToast();
 
@@ -246,21 +249,30 @@ export const LeaveManagementRestructured: React.FC<
 
   // AL Section Summary: Carryforward Leaves, Leaves Deducted, and Additional Leaves (= Carryforward - Deducted)
   const myAlCarryForwardSummary = useMemo(() => {
-    const r2 = (v: number) => Math.round(Math.max(0, Number(v) || 0) * 100) / 100;
-    const carryForwardLeaves = r2(
-      myOpeningDoc?.openingAL?.['Carryforward Leaves'] ??
-        myBalanceDoc?.balances?.['Carryforward Leaves'] ??
-        0
-    );
-    const leavesDeducted = r2(
-      myOpeningDoc?.openingAL?.['Leaves Deducted'] ??
-        myBalanceDoc?.balances?.['Leaves Deducted'] ??
-        0
-    );
-    const additionalLeaves = Math.max(
+    const r2 = (v: number) => Math.round((Number(v) || 0) * 100) / 100;
+    const carryForwardLeaves = Math.max(
       0,
-      Math.round((carryForwardLeaves - leavesDeducted) * 100) / 100
+      r2(
+        myOpeningDoc?.openingAL?.['Carryforward Leaves'] ??
+          myBalanceDoc?.balances?.['Carryforward Leaves'] ??
+          0
+      )
     );
+    const leavesDeducted = Math.max(
+      0,
+      r2(
+        myOpeningDoc?.openingAL?.['Leaves Deducted'] ??
+          myBalanceDoc?.balances?.['Leaves Deducted'] ??
+          0
+      )
+    );
+    const explicitAdditional =
+      myOpeningDoc?.openingAL?.['Additional Leaves'] ??
+      myBalanceDoc?.balances?.['Additional Leaves'];
+    const additionalLeaves =
+      explicitAdditional !== undefined
+        ? r2(explicitAdditional)
+        : r2(carryForwardLeaves - leavesDeducted);
     return { carryForwardLeaves, leavesDeducted, additionalLeaves };
   }, [myOpeningDoc, myBalanceDoc]);
 
@@ -1533,6 +1545,28 @@ export const LeaveManagementRestructured: React.FC<
           </div>
         </button>
       </div>
+
+      {/* Employee Shortcut Banner: Access Leave Calculation Summary in Employee Documents */}
+      {onOpenEmployeeDocuments && (
+        <div className="p-3.5 bg-sky-50 border border-sky-200 rounded-xl flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 text-xs text-sky-950">
+            <FileText className="w-4 h-4 text-sky-700 shrink-0" />
+            <div>
+              <span className="font-bold">Leave Calculation Summary:</span> View or download your official leave calculation summary document in <strong>Employee Documents</strong>.
+            </div>
+          </div>
+          <Button
+            size="xs"
+            variant="primary"
+            icon={<FileText className="w-3.5 h-3.5" />}
+            onClick={() => onOpenEmployeeDocuments('Leave Calculation Summary')}
+          >
+            {isAdmin
+              ? 'Upload / View Leave Summary (Employee Documents)'
+              : 'View Leave Calculation Summary'}
+          </Button>
+        </div>
+      )}
 
       {/* Admin Action Bar for Opening Leave Balances & Monthly Accrual Engine */}
       {isAdmin && (

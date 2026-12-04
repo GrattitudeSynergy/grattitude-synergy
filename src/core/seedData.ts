@@ -148,9 +148,53 @@ export const SEED_ACCOUNTS_EMPLOYEE: Employee = {
   },
 };
 
+export const SEED_PRACHI_EMPLOYEE: Employee = {
+  id: '#GSL001',
+  ecode: '#GSL001',
+  name: 'Prachi Jaiswal',
+  email: 'prachi.jaiswal@grattitude.in',
+  designation: 'Senior Consultant',
+  department: 'Engineering',
+  vertical: 'Corporate Shared Services',
+  level: 3,
+  role: 'Employee',
+  reportingManagerId: '#GSLP01',
+  dateOfJoining: '2025-04-01',
+  status: 'Active',
+  isManager: false,
+  hasCrmAccess: false,
+  isAssociate: false,
+  isAccountsStaff: false,
+  mustChangePassword: false,
+  passwordHash: DEFAULT_EMPLOYEE_PASSWORD,
+  updatedAt: '2026-12-04T00:00:00.000Z',
+  ...EMPTY_PROFILE_DETAILS,
+};
+
+export const FINALIZED_EMPLOYEE_LEAVE_BALANCES_2026_12: Array<{
+  employeeId: string;
+  employeeName: string;
+  el: number;
+  cl: number;
+  alAfterDeduction: number;
+}> = [
+  { employeeId: '#GSL001', employeeName: 'Prachi Jaiswal', el: 10.5, cl: 12.0, alAfterDeduction: 10.0 },
+  { employeeId: '#GSL002', employeeName: 'Kiran Giri', el: 3.5, cl: 7.0, alAfterDeduction: 7.58 },
+  { employeeId: '#GSL004', employeeName: 'Prithvi Bhatt', el: 4.0, cl: 5.0, alAfterDeduction: 3.67 },
+  { employeeId: '#GSL006', employeeName: 'Rahul Sonawane', el: 9.5, cl: 1.0, alAfterDeduction: 8.17 },
+  { employeeId: '#GSL014', employeeName: 'Aditi Gavande', el: 8.5, cl: 1.0, alAfterDeduction: 1.5 },
+  { employeeId: '#GSL016', employeeName: 'Shishir Bidgar', el: 9.5, cl: 4.0, alAfterDeduction: 9.5 },
+  { employeeId: '#GSL017', employeeName: 'Shravani Mhetar', el: 10.5, cl: 7.5, alAfterDeduction: 8.83 },
+  { employeeId: '#GSL021', employeeName: 'Bhupesh Mastud', el: 9.5, cl: 0.0, alAfterDeduction: 7.83 },
+  { employeeId: '#GSL023', employeeName: 'Tanvi Ganorkar', el: 2.5, cl: 5.5, alAfterDeduction: -0.83 },
+  { employeeId: '#GSL024', employeeName: 'Vinayak Swami', el: 1.5, cl: 6.0, alAfterDeduction: 0.0 },
+  { employeeId: 'GSLP04', employeeName: 'Anindita Roy', el: 4.5, cl: 8.0, alAfterDeduction: 0.0 },
+];
+
 export const SEED_INITIAL_EMPLOYEES: Employee[] = [
   SEED_ADMIN_EMPLOYEE,
   SEED_ACCOUNTS_EMPLOYEE,
+  SEED_PRACHI_EMPLOYEE,
   {
     id: '#GSL002',
     ecode: '#GSL002',
@@ -1140,6 +1184,156 @@ export async function initializeSeedData(): Promise<void> {
       SEED_GRATTITUDE_ACCOUNTS_ACCESS,
       { skipCloudPush: true }
     );
+  }
+
+  // Ensure Prachi Jaiswal (#GSL001) profile & auth credentials exist
+  if (!deletedMap['employees:#GSL001']) {
+    const existingPrachi = await FirestoreEngine.getDocument<Employee>(
+      'employees',
+      '#GSL001'
+    );
+    if (!existingPrachi) {
+      await FirestoreEngine.setDocument(
+        'employees',
+        SEED_PRACHI_EMPLOYEE.id,
+        SEED_PRACHI_EMPLOYEE,
+        { skipCloudPush: true }
+      );
+      AuthEngine.ensureBootstrapAdminAuth(
+        SEED_PRACHI_EMPLOYEE.id,
+        SEED_PRACHI_EMPLOYEE.email,
+        DEFAULT_EMPLOYEE_PASSWORD,
+        { skipCloudPush: true }
+      );
+    }
+  }
+
+  // Apply finalized employee leave balances (2026-12) once per device/database
+  const FINALIZED_BALANCES_KEY = 'gs_finalized_leave_balances_2026_12_v1';
+  if (localStorage.getItem(FINALIZED_BALANCES_KEY) !== 'applied') {
+    const nowIso = new Date().toISOString();
+    const effDate = '2026-12-04';
+    const currMonth = new Date().toISOString().slice(0, 7);
+
+    for (const row of FINALIZED_EMPLOYEE_LEAVE_BALANCES_2026_12) {
+      const existingOpening = await FirestoreEngine.getDocument<any>(
+        'showup_opening_leave_balances',
+        `opening_${row.employeeId}`
+      );
+      const existingBal = await FirestoreEngine.getDocument<any>(
+        'showup_leave_balances',
+        row.employeeId
+      );
+
+      const carryForward = row.alAfterDeduction >= 0 ? row.alAfterDeduction : 0;
+      const leavesDeducted =
+        row.alAfterDeduction < 0 ? Math.abs(row.alAfterDeduction) : 0;
+
+      const alMap: Record<string, number> = {
+        Maternity: 180,
+        Paternity: 15,
+        Bereavement: 5,
+        'Comp Off': 4,
+        Optional: 3,
+        'Special Leave': 5,
+        LWP: 365,
+        ...(existingOpening?.openingAL || {}),
+        'Carryforward Leaves': carryForward,
+        'Leaves Deducted': leavesDeducted,
+        'Additional Leaves': row.alAfterDeduction,
+      };
+
+      await FirestoreEngine.setDocument(
+        'showup_opening_leave_balances',
+        `opening_${row.employeeId}`,
+        {
+          id: `opening_${row.employeeId}`,
+          employeeId: row.employeeId,
+          employeeName: row.employeeName,
+          employeeEcode: row.employeeId,
+          openingEL: row.el,
+          openingCSL: row.cl,
+          openingAL: alMap,
+          effectiveDate: effDate,
+          remark: 'Finalized Leave Balance Update (Dec 2026)',
+          addedBy: 'Corporate Super Admin',
+          addedById: 'EMP-001',
+          addedAt: existingOpening?.addedAt || nowIso,
+          updatedAt: nowIso,
+        },
+        { skipCloudPush: true }
+      );
+
+      const prevTx = (existingBal?.transactions || []).filter(
+        (t: any) =>
+          t?.transactionType !== 'OPENING_BALANCE' &&
+          t?.id !== `tx_open_cf_el_${row.employeeId}` &&
+          !(t?.section === 'CSL' && t?.transactionType === 'MONTHLY_CREDIT')
+      );
+
+      await FirestoreEngine.setDocument(
+        'showup_leave_balances',
+        row.employeeId,
+        {
+          ...(existingBal || {}),
+          id: row.employeeId,
+          employeeId: row.employeeId,
+          balances: {
+            ...(existingBal?.balances || {}),
+            ...alMap,
+            EL: row.el,
+            CSL: row.cl,
+          },
+          elOpeningBalance: row.el,
+          elMonthlyCredits: 0,
+          elCarriedForward: 0,
+          elUsed: 0,
+          elAvailable: row.el,
+          cslOpeningBalance: row.cl,
+          cslMonthlyCredits: 0,
+          cslUsed: 0,
+          cslAvailable: row.cl,
+          lastAccruedMonth: currMonth,
+          lateMarksCount: existingBal?.lateMarksCount || 0,
+          lateLeaveDeducted: existingBal?.lateLeaveDeducted || 0,
+          transactions: [
+            {
+              id: `tx_open_el_${row.employeeId}`,
+              employeeId: row.employeeId,
+              employeeName: row.employeeName,
+              section: 'EL',
+              leaveType: 'EL',
+              transactionType: 'OPENING_BALANCE',
+              amount: row.el,
+              balanceAfter: row.el,
+              effectiveDate: effDate,
+              remark: 'Finalized EL Balance Update (Dec 2026)',
+              createdBy: 'Corporate Super Admin',
+              createdAt: nowIso,
+            },
+            {
+              id: `tx_open_csl_${row.employeeId}`,
+              employeeId: row.employeeId,
+              employeeName: row.employeeName,
+              section: 'CSL',
+              leaveType: 'CSL',
+              transactionType: 'OPENING_BALANCE',
+              amount: row.cl,
+              balanceAfter: row.cl,
+              effectiveDate: effDate,
+              remark: 'Finalized CL/CSL Balance Update (Dec 2026)',
+              createdBy: 'Corporate Super Admin',
+              createdAt: nowIso,
+            },
+            ...prevTx,
+          ],
+          updatedAt: nowIso,
+        },
+        { skipCloudPush: true }
+      );
+    }
+
+    localStorage.setItem(FINALIZED_BALANCES_KEY, 'applied');
   }
 
   // Remove any previously allocated monthly CSL credits from every employee's leave balance quota
