@@ -173,22 +173,23 @@ export const SEED_PRACHI_EMPLOYEE: Employee = {
 
 export const FINALIZED_EMPLOYEE_LEAVE_BALANCES_2026_12: Array<{
   employeeId: string;
+  ecode: string;
   employeeName: string;
   el: number;
   cl: number;
   alAfterDeduction: number;
 }> = [
-  { employeeId: '#GSL001', employeeName: 'Prachi Jaiswal', el: 10.5, cl: 12.0, alAfterDeduction: 10.0 },
-  { employeeId: '#GSL002', employeeName: 'Kiran Giri', el: 3.5, cl: 7.0, alAfterDeduction: 7.58 },
-  { employeeId: '#GSL004', employeeName: 'Prithvi Bhatt', el: 4.0, cl: 5.0, alAfterDeduction: 3.67 },
-  { employeeId: '#GSL006', employeeName: 'Rahul Sonawane', el: 9.5, cl: 1.0, alAfterDeduction: 8.17 },
-  { employeeId: '#GSL014', employeeName: 'Aditi Gavande', el: 8.5, cl: 1.0, alAfterDeduction: 1.5 },
-  { employeeId: '#GSL016', employeeName: 'Shishir Bidgar', el: 9.5, cl: 4.0, alAfterDeduction: 9.5 },
-  { employeeId: '#GSL017', employeeName: 'Shravani Mhetar', el: 10.5, cl: 7.5, alAfterDeduction: 8.83 },
-  { employeeId: '#GSL021', employeeName: 'Bhupesh Mastud', el: 9.5, cl: 4.0, alAfterDeduction: 7.83 },
-  { employeeId: '#GSL023', employeeName: 'Tanvi Ganorkar', el: 2.5, cl: 5.5, alAfterDeduction: -0.83 },
-  { employeeId: '#GSL024', employeeName: 'Vinayak Swami', el: 1.5, cl: 6.0, alAfterDeduction: 0.0 },
-  { employeeId: 'GSLP04', employeeName: 'Anindita Roy', el: 4.5, cl: 8.0, alAfterDeduction: 0.0 },
+  { employeeId: '#GSL001', ecode: 'GSL001', employeeName: 'Prachi Jaiswal', el: 10.5, cl: 12.0, alAfterDeduction: 10.0 },
+  { employeeId: '#GSL002', ecode: 'GSL002', employeeName: 'Kiran Giri', el: 3.5, cl: 7.0, alAfterDeduction: 7.58 },
+  { employeeId: '#GSL004', ecode: 'GSL004', employeeName: 'Prithvi Bhatt', el: 4.0, cl: 5.0, alAfterDeduction: 3.67 },
+  { employeeId: '#GSL006', ecode: 'GSL006', employeeName: 'Rahul Sonawane', el: 9.5, cl: 1.0, alAfterDeduction: 8.17 },
+  { employeeId: '#GSL014', ecode: 'GSL014', employeeName: 'Aditi Gavande', el: 8.5, cl: 1.0, alAfterDeduction: 1.5 },
+  { employeeId: '#GSL016', ecode: 'GSL016', employeeName: 'Shishir Bidgar', el: 9.5, cl: 4.0, alAfterDeduction: 9.5 },
+  { employeeId: '#GSL017', ecode: 'GSL017', employeeName: 'Shravani Mhetar', el: 10.5, cl: 7.5, alAfterDeduction: 8.83 },
+  { employeeId: '#GSL021', ecode: 'GSL021', employeeName: 'Bhupesh Mastud', el: 9.5, cl: 4.0, alAfterDeduction: 7.83 },
+  { employeeId: '#GSL023', ecode: 'GSL022', employeeName: 'Tanvi Ganorkar', el: 2.5, cl: 5.5, alAfterDeduction: -0.83 },
+  { employeeId: '#GSL024', ecode: 'GSL023', employeeName: 'Vinayak Swami', el: 1.5, cl: 6.0, alAfterDeduction: 0.0 },
+  { employeeId: 'GSLP04', ecode: 'GSLP03', employeeName: 'Anindita Roy', el: 4.5, cl: 8.0, alAfterDeduction: 0.0 },
 ];
 
 export const SEED_INITIAL_EMPLOYEES: Employee[] = [
@@ -1209,20 +1210,33 @@ export async function initializeSeedData(): Promise<void> {
   }
 
   // Apply finalized employee leave balances (2026-12) once per device/database
-  const FINALIZED_BALANCES_KEY = 'gs_finalized_leave_balances_2026_12_v2';
+  const FINALIZED_BALANCES_KEY = 'gs_finalized_leave_balances_2026_12_v3';
   if (localStorage.getItem(FINALIZED_BALANCES_KEY) !== 'applied') {
     const nowIso = new Date().toISOString();
     const effDate = '2026-12-04';
     const currMonth = new Date().toISOString().slice(0, 7);
+    const allEmps = await FirestoreEngine.getCollection<Employee>('employees');
+    const norm = (s?: string) => (s || '').trim().toUpperCase().replace(/^#/, '');
 
     for (const row of FINALIZED_EMPLOYEE_LEAVE_BALANCES_2026_12) {
+      const matchedEmp = allEmps.find(
+        (e) =>
+          (e.name || '').trim().toLowerCase() ===
+            row.employeeName.trim().toLowerCase() ||
+          norm(e.id) === norm(row.employeeId) ||
+          norm(e.ecode) === norm(row.ecode) ||
+          norm(e.id) === norm(row.ecode)
+      );
+      const targetId = matchedEmp?.id || row.employeeId;
+      const targetEcode = matchedEmp?.ecode || row.ecode;
+
       const existingOpening = await FirestoreEngine.getDocument<any>(
         'showup_opening_leave_balances',
-        `opening_${row.employeeId}`
+        `opening_${targetId}`
       );
       const existingBal = await FirestoreEngine.getDocument<any>(
         'showup_leave_balances',
-        row.employeeId
+        targetId
       );
 
       const carryForward = row.alAfterDeduction >= 0 ? row.alAfterDeduction : 0;
@@ -1245,12 +1259,12 @@ export async function initializeSeedData(): Promise<void> {
 
       await FirestoreEngine.setDocument(
         'showup_opening_leave_balances',
-        `opening_${row.employeeId}`,
+        `opening_${targetId}`,
         {
-          id: `opening_${row.employeeId}`,
-          employeeId: row.employeeId,
+          id: `opening_${targetId}`,
+          employeeId: targetId,
           employeeName: row.employeeName,
-          employeeEcode: row.employeeId,
+          employeeEcode: targetEcode,
           openingEL: row.el,
           openingCSL: row.cl,
           openingAL: alMap,
@@ -1267,17 +1281,17 @@ export async function initializeSeedData(): Promise<void> {
       const prevTx = (existingBal?.transactions || []).filter(
         (t: any) =>
           t?.transactionType !== 'OPENING_BALANCE' &&
-          t?.id !== `tx_open_cf_el_${row.employeeId}` &&
+          t?.id !== `tx_open_cf_el_${targetId}` &&
           !(t?.section === 'CSL' && t?.transactionType === 'MONTHLY_CREDIT')
       );
 
       await FirestoreEngine.setDocument(
         'showup_leave_balances',
-        row.employeeId,
+        targetId,
         {
           ...(existingBal || {}),
-          id: row.employeeId,
-          employeeId: row.employeeId,
+          id: targetId,
+          employeeId: targetId,
           balances: {
             ...(existingBal?.balances || {}),
             ...alMap,
@@ -1294,12 +1308,12 @@ export async function initializeSeedData(): Promise<void> {
           cslUsed: 0,
           cslAvailable: row.cl,
           lastAccruedMonth: currMonth,
-          lateMarksCount: existingBal?.lateMarksCount || 0,
-          lateLeaveDeducted: existingBal?.lateLeaveDeducted || 0,
+          lateMarksCount: 0,
+          lateLeaveDeducted: 0,
           transactions: [
             {
-              id: `tx_open_el_${row.employeeId}`,
-              employeeId: row.employeeId,
+              id: `tx_open_el_${targetId}`,
+              employeeId: targetId,
               employeeName: row.employeeName,
               section: 'EL',
               leaveType: 'EL',
@@ -1312,8 +1326,8 @@ export async function initializeSeedData(): Promise<void> {
               createdAt: nowIso,
             },
             {
-              id: `tx_open_csl_${row.employeeId}`,
-              employeeId: row.employeeId,
+              id: `tx_open_csl_${targetId}`,
+              employeeId: targetId,
               employeeName: row.employeeName,
               section: 'CSL',
               leaveType: 'CSL',

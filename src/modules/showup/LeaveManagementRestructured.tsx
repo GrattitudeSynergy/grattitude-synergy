@@ -1310,6 +1310,18 @@ export const LeaveManagementRestructured: React.FC<
     const currMonth = new Date().toISOString().slice(0, 7);
 
     for (const row of FINALIZED_EMPLOYEE_LEAVE_BALANCES_2026_12) {
+      const matchedEmp = employees.find(
+        (e) =>
+          (e.name || '').trim().toLowerCase() ===
+            row.employeeName.trim().toLowerCase() ||
+          PermissionsService.normalizeEmpId(e.id) ===
+            PermissionsService.normalizeEmpId(row.employeeId) ||
+          PermissionsService.normalizeEmpId(e.ecode) ===
+            PermissionsService.normalizeEmpId(row.ecode)
+      );
+      const targetId = matchedEmp?.id || row.employeeId;
+      const targetEcode = matchedEmp?.ecode || row.ecode;
+
       const carryForward = row.alAfterDeduction >= 0 ? row.alAfterDeduction : 0;
       const leavesDeducted =
         row.alAfterDeduction < 0 ? Math.abs(row.alAfterDeduction) : 0;
@@ -1317,12 +1329,12 @@ export const LeaveManagementRestructured: React.FC<
       const existingOpening = openingBalances.find(
         (o) =>
           PermissionsService.normalizeEmpId(o.employeeId) ===
-          PermissionsService.normalizeEmpId(row.employeeId)
+          PermissionsService.normalizeEmpId(targetId)
       );
       const existingBal = leaveBalances.find(
         (b) =>
           PermissionsService.normalizeEmpId(b.employeeId || b.id) ===
-          PermissionsService.normalizeEmpId(row.employeeId)
+          PermissionsService.normalizeEmpId(targetId)
       );
 
       const alMap: Record<string, number> = {
@@ -1341,12 +1353,12 @@ export const LeaveManagementRestructured: React.FC<
 
       await FirestoreEngine.setDocument(
         'showup_opening_leave_balances',
-        `opening_${row.employeeId}`,
+        `opening_${targetId}`,
         {
-          id: `opening_${row.employeeId}`,
-          employeeId: row.employeeId,
+          id: `opening_${targetId}`,
+          employeeId: targetId,
           employeeName: row.employeeName,
-          employeeEcode: row.employeeId,
+          employeeEcode: targetEcode,
           openingEL: row.el,
           openingCSL: row.cl,
           openingAL: alMap,
@@ -1362,14 +1374,14 @@ export const LeaveManagementRestructured: React.FC<
       const prevTx = (existingBal?.transactions || []).filter(
         (t) =>
           t.transactionType !== 'OPENING_BALANCE' &&
-          t.id !== `tx_open_cf_el_${row.employeeId}` &&
+          t.id !== `tx_open_cf_el_${targetId}` &&
           !(t.section === 'CSL' && t.transactionType === 'MONTHLY_CREDIT')
       );
 
-      await FirestoreEngine.setDocument('showup_leave_balances', row.employeeId, {
+      await FirestoreEngine.setDocument('showup_leave_balances', targetId, {
         ...(existingBal || {}),
-        id: row.employeeId,
-        employeeId: row.employeeId,
+        id: targetId,
+        employeeId: targetId,
         balances: {
           ...(existingBal?.balances || {}),
           ...alMap,
@@ -1386,12 +1398,12 @@ export const LeaveManagementRestructured: React.FC<
         cslUsed: 0,
         cslAvailable: row.cl,
         lastAccruedMonth: currMonth,
-        lateMarksCount: existingBal?.lateMarksCount || 0,
-        lateLeaveDeducted: existingBal?.lateLeaveDeducted || 0,
+        lateMarksCount: 0,
+        lateLeaveDeducted: 0,
         transactions: [
           {
-            id: `tx_open_el_${row.employeeId}`,
-            employeeId: row.employeeId,
+            id: `tx_open_el_${targetId}`,
+            employeeId: targetId,
             employeeName: row.employeeName,
             section: 'EL',
             leaveType: 'EL',
@@ -1404,8 +1416,8 @@ export const LeaveManagementRestructured: React.FC<
             createdAt: nowIso,
           },
           {
-            id: `tx_open_csl_${row.employeeId}`,
-            employeeId: row.employeeId,
+            id: `tx_open_csl_${targetId}`,
+            employeeId: targetId,
             employeeName: row.employeeName,
             section: 'CSL',
             leaveType: 'CSL',

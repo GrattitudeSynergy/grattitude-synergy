@@ -216,8 +216,23 @@ export const PolicyEngine = {
     balanceDoc: ShowupLeaveBalance | null | undefined,
     approvedRequests: ShowupLeaveRequest[]
   ) {
+    const norm = (s?: string) => (s || '').trim().toUpperCase().replace(/^#/, '');
+    const targetNorm = norm(empId);
+    const txList: LeaveTransactionEntry[] = balanceDoc?.transactions || [];
+
+    // Find the latest Admin Opening Balance effectiveDate so historical leaves taken
+    // BEFORE the finalized opening balance cutoff are never double-deducted.
+    const openingCutoffDate = txList
+      .filter((t) => t.transactionType === 'OPENING_BALANCE' && t.effectiveDate)
+      .map((t) => t.effectiveDate)
+      .sort()
+      .pop();
+
     const empApproved = approvedRequests.filter(
-      (r) => r.employeeId === empId && r.status === 'Approved'
+      (r) =>
+        norm(r.employeeId) === targetNorm &&
+        r.status === 'Approved' &&
+        (!openingCutoffDate || !r.startDate || r.startDate >= openingCutoffDate)
     );
 
     const elUsedFromRequests = empApproved
@@ -233,8 +248,6 @@ export const PolicyEngine = {
           r.section === 'CSL'
       )
       .reduce((sum, r) => sum + (r.days || 0), 0);
-
-    const txList: LeaveTransactionEntry[] = balanceDoc?.transactions || [];
 
     const elOpening =
       balanceDoc?.elOpeningBalance ??
