@@ -185,7 +185,7 @@ export const FINALIZED_EMPLOYEE_LEAVE_BALANCES_2026_12: Array<{
   { employeeId: '#GSL014', employeeName: 'Aditi Gavande', el: 8.5, cl: 1.0, alAfterDeduction: 1.5 },
   { employeeId: '#GSL016', employeeName: 'Shishir Bidgar', el: 9.5, cl: 4.0, alAfterDeduction: 9.5 },
   { employeeId: '#GSL017', employeeName: 'Shravani Mhetar', el: 10.5, cl: 7.5, alAfterDeduction: 8.83 },
-  { employeeId: '#GSL021', employeeName: 'Bhupesh Mastud', el: 9.5, cl: 0.0, alAfterDeduction: 7.83 },
+  { employeeId: '#GSL021', employeeName: 'Bhupesh Mastud', el: 9.5, cl: 4.0, alAfterDeduction: 7.83 },
   { employeeId: '#GSL023', employeeName: 'Tanvi Ganorkar', el: 2.5, cl: 5.5, alAfterDeduction: -0.83 },
   { employeeId: '#GSL024', employeeName: 'Vinayak Swami', el: 1.5, cl: 6.0, alAfterDeduction: 0.0 },
   { employeeId: 'GSLP04', employeeName: 'Anindita Roy', el: 4.5, cl: 8.0, alAfterDeduction: 0.0 },
@@ -1209,7 +1209,7 @@ export async function initializeSeedData(): Promise<void> {
   }
 
   // Apply finalized employee leave balances (2026-12) once per device/database
-  const FINALIZED_BALANCES_KEY = 'gs_finalized_leave_balances_2026_12_v1';
+  const FINALIZED_BALANCES_KEY = 'gs_finalized_leave_balances_2026_12_v2';
   if (localStorage.getItem(FINALIZED_BALANCES_KEY) !== 'applied') {
     const nowIso = new Date().toISOString();
     const effDate = '2026-12-04';

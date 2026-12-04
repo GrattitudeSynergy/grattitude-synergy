@@ -28,7 +28,10 @@ import { FirestoreEngine } from '../../core/firebase/firebaseConfig';
 import { PermissionsService } from '../../core/services/permissionsService';
 import { AuditService } from '../../core/services/auditService';
 import { NotificationService } from '../../core/services/notificationService';
-import { SEED_ADDITIONAL_LEAVE_TYPES } from '../../core/seedData';
+import {
+  SEED_ADDITIONAL_LEAVE_TYPES,
+  FINALIZED_EMPLOYEE_LEAVE_BALANCES_2026_12,
+} from '../../core/seedData';
 import { PolicyEngine } from './policyEngine';
 import type {
   Employee,
@@ -140,6 +143,36 @@ export const LeaveManagementRestructured: React.FC<
     'Initial migration opening leave balance'
   );
   const [csvBulkText, setCsvBulkText] = useState<string>('');
+
+  // Auto-populate the Opening Leave Balance form inputs whenever the selected employee or saved records load
+  useEffect(() => {
+    if (!openingEmpId) return;
+    const normTarget = PermissionsService.normalizeEmpId(openingEmpId);
+    const existing = openingBalances.find(
+      (o) =>
+        PermissionsService.normalizeEmpId(o.employeeId) === normTarget ||
+        PermissionsService.normalizeEmpId(o.employeeEcode) === normTarget
+    );
+    const empBal = leaveBalances.find(
+      (b) => PermissionsService.normalizeEmpId(b.employeeId || b.id) === normTarget
+    );
+    setOpeningElInput(existing?.openingEL ?? empBal?.elOpeningBalance ?? 0);
+    setOpeningCslInput(existing?.openingCSL ?? empBal?.cslOpeningBalance ?? 0);
+    if (existing?.openingAL) {
+      setOpeningAlInputs((prev) => ({
+        ...prev,
+        ...existing.openingAL,
+        'Carryforward Leaves': existing.openingAL['Carryforward Leaves'] ?? 0,
+        'Leaves Deducted': existing.openingAL['Leaves Deducted'] ?? 0,
+      }));
+    } else {
+      setOpeningAlInputs((prev) => ({
+        ...prev,
+        'Carryforward Leaves': empBal?.balances?.['Carryforward Leaves'] ?? 0,
+        'Leaves Deducted': empBal?.balances?.['Leaves Deducted'] ?? 0,
+      }));
+    }
+  }, [openingEmpId, openingBalances, leaveBalances]);
 
   useEffect(() => {
     const u1 = FirestoreEngine.subscribeCollection<AdditionalLeaveTypeConfig>(
@@ -1132,10 +1165,8 @@ export const LeaveManagementRestructured: React.FC<
     const round2 = (v: number) => Math.round(Math.max(0, Number(v) || 0) * 100) / 100;
     const alCarryForward = round2(alMap['Carryforward Leaves']);
     const alLeavesDeducted = round2(alMap['Leaves Deducted']);
-    const alAdditionalLeaves = Math.max(
-      0,
-      Math.round((alCarryForward - alLeavesDeducted) * 100) / 100
-    );
+    const alAdditionalLeaves =
+      Math.round((alCarryForward - alLeavesDeducted) * 100) / 100;
     const normalizedAlMap: Record<string, number> = {};
     for (const [k, v] of Object.entries(alMap || {})) {
       normalizedAlMap[k] = round2(v);
@@ -1270,6 +1301,141 @@ export const LeaveManagementRestructured: React.FC<
       targetType: 'OpeningLeaveBalanceRecord',
       details: `${existingOpening ? 'Modified' : 'Added'} Opening Leave Balances for ${emp.name} (${emp.ecode}) effective ${effDate}: Opening EL=${openingRecord.openingEL}, Opening CSL=${openingRecord.openingCSL}, AL Carryforward=${alCarryForward}, Leaves Deducted=${alLeavesDeducted}, Additional Leaves=${alAdditionalLeaves}, Remark="${openingRecord.remark}".`,
     });
+  };
+
+  // Admin: Apply & Broadcast Finalized Leave Balances for All 11 Employees to Cloud
+  const handleApplyFinalizedLeaveBalances = async () => {
+    const nowIso = new Date().toISOString();
+    const effDate = new Date().toISOString().slice(0, 10);
+    const currMonth = new Date().toISOString().slice(0, 7);
+
+    for (const row of FINALIZED_EMPLOYEE_LEAVE_BALANCES_2026_12) {
+      const carryForward = row.alAfterDeduction >= 0 ? row.alAfterDeduction : 0;
+      const leavesDeducted =
+        row.alAfterDeduction < 0 ? Math.abs(row.alAfterDeduction) : 0;
+
+      const existingOpening = openingBalances.find(
+        (o) =>
+          PermissionsService.normalizeEmpId(o.employeeId) ===
+          PermissionsService.normalizeEmpId(row.employeeId)
+      );
+      const existingBal = leaveBalances.find(
+        (b) =>
+          PermissionsService.normalizeEmpId(b.employeeId || b.id) ===
+          PermissionsService.normalizeEmpId(row.employeeId)
+      );
+
+      const alMap: Record<string, number> = {
+        Maternity: 180,
+        Paternity: 15,
+        Bereavement: 5,
+        'Comp Off': 4,
+        Optional: 3,
+        'Special Leave': 5,
+        LWP: 365,
+        ...(existingOpening?.openingAL || {}),
+        'Carryforward Leaves': carryForward,
+        'Leaves Deducted': leavesDeducted,
+        'Additional Leaves': row.alAfterDeduction,
+      };
+
+      await FirestoreEngine.setDocument(
+        'showup_opening_leave_balances',
+        `opening_${row.employeeId}`,
+        {
+          id: `opening_${row.employeeId}`,
+          employeeId: row.employeeId,
+          employeeName: row.employeeName,
+          employeeEcode: row.employeeId,
+          openingEL: row.el,
+          openingCSL: row.cl,
+          openingAL: alMap,
+          effectiveDate: effDate,
+          remark: 'Finalized Leave Balance Update (Dec 2026)',
+          addedBy: currentEmployee.name,
+          addedById: currentEmployee.id,
+          addedAt: existingOpening?.addedAt || nowIso,
+          updatedAt: nowIso,
+        }
+      );
+
+      const prevTx = (existingBal?.transactions || []).filter(
+        (t) =>
+          t.transactionType !== 'OPENING_BALANCE' &&
+          t.id !== `tx_open_cf_el_${row.employeeId}` &&
+          !(t.section === 'CSL' && t.transactionType === 'MONTHLY_CREDIT')
+      );
+
+      await FirestoreEngine.setDocument('showup_leave_balances', row.employeeId, {
+        ...(existingBal || {}),
+        id: row.employeeId,
+        employeeId: row.employeeId,
+        balances: {
+          ...(existingBal?.balances || {}),
+          ...alMap,
+          EL: row.el,
+          CSL: row.cl,
+        },
+        elOpeningBalance: row.el,
+        elMonthlyCredits: 0,
+        elCarriedForward: 0,
+        elUsed: 0,
+        elAvailable: row.el,
+        cslOpeningBalance: row.cl,
+        cslMonthlyCredits: 0,
+        cslUsed: 0,
+        cslAvailable: row.cl,
+        lastAccruedMonth: currMonth,
+        lateMarksCount: existingBal?.lateMarksCount || 0,
+        lateLeaveDeducted: existingBal?.lateLeaveDeducted || 0,
+        transactions: [
+          {
+            id: `tx_open_el_${row.employeeId}`,
+            employeeId: row.employeeId,
+            employeeName: row.employeeName,
+            section: 'EL',
+            leaveType: 'EL',
+            transactionType: 'OPENING_BALANCE',
+            amount: row.el,
+            balanceAfter: row.el,
+            effectiveDate: effDate,
+            remark: 'Finalized EL Balance Update (Dec 2026)',
+            createdBy: currentEmployee.name,
+            createdAt: nowIso,
+          },
+          {
+            id: `tx_open_csl_${row.employeeId}`,
+            employeeId: row.employeeId,
+            employeeName: row.employeeName,
+            section: 'CSL',
+            leaveType: 'CSL',
+            transactionType: 'OPENING_BALANCE',
+            amount: row.cl,
+            balanceAfter: row.cl,
+            effectiveDate: effDate,
+            remark: 'Finalized CL/CSL Balance Update (Dec 2026)',
+            createdBy: currentEmployee.name,
+            createdAt: nowIso,
+          },
+          ...prevTx,
+        ],
+        updatedAt: nowIso,
+      });
+    }
+
+    await AuditService.log({
+      action: 'FINALIZED_LEAVE_BALANCES_APPLIED',
+      actor: currentEmployee,
+      targetId: 'ALL_EMPLOYEES',
+      targetType: 'OpeningLeaveBalanceRecord',
+      details: `Applied and synced finalized EL, CL, and AL balances for all ${FINALIZED_EMPLOYEE_LEAVE_BALANCES_2026_12.length} employees.`,
+    });
+
+    showToast(
+      'success',
+      'Finalized Leave Balances Applied & Synced',
+      `Updated and broadcasted finalized EL, CL, and AL balances for all ${FINALIZED_EMPLOYEE_LEAVE_BALANCES_2026_12.length} employees.`
+    );
   };
 
   // Admin: Re-broadcast all saved Opening & Leave Balances to Cloud so every employee sees latest balances immediately
@@ -1597,6 +1763,14 @@ export const LeaveManagementRestructured: React.FC<
             >
               <RefreshCw className="w-3.5 h-3.5" />
               <span>Process {currentMonthKey} Accrual (+1.5 EL)</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleApplyFinalizedLeaveBalances}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-black text-white border border-neutral-600 hover:bg-neutral-800 transition-colors cursor-pointer"
+            >
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+              <span>Apply Finalized Balances (All 11)</span>
             </button>
             <button
               type="button"
@@ -2716,14 +2890,13 @@ export const LeaveManagementRestructured: React.FC<
                     <input
                       type="number"
                       readOnly
-                      value={Math.max(
-                        0,
+                      value={
                         Math.round(
                           ((Number(openingAlInputs['Carryforward Leaves']) || 0) -
                             (Number(openingAlInputs['Leaves Deducted']) || 0)) *
                             100
                         ) / 100
-                      )}
+                      }
                       className="w-full px-2.5 py-1.5 text-xs font-mono font-bold border border-emerald-300 rounded-lg bg-emerald-50 text-emerald-900"
                     />
                     <div className="text-[10px] text-emerald-700 mt-0.5 font-medium">
