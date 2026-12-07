@@ -118,11 +118,92 @@ export const PermissionsService = {
   },
 
   /**
+   * Checks whether a reportingManagerId string refers to a given employee (by id, ecode, email, or name).
+   */
+  matchesEmployeeRef(employee: Employee, ref?: string): boolean {
+    if (!ref || !ref.trim()) return false;
+    const normRef = this.normalizeEmpId(ref);
+    if (!normRef) return false;
+    if (
+      normRef === this.normalizeEmpId(employee.id) ||
+      normRef === this.normalizeEmpId(employee.ecode)
+    ) {
+      return true;
+    }
+    const lowerRef = ref.trim().toLowerCase();
+    if (employee.email && employee.email.trim().toLowerCase() === lowerRef) {
+      return true;
+    }
+    if (employee.name && employee.name.trim().toLowerCase() === lowerRef) {
+      return true;
+    }
+    return false;
+  },
+
+  /**
+   * Resolves the assigned Reporting Manager Employee record for a given employee.
+   */
+  getReportingManager(
+    employee: Employee | null,
+    allEmployees: Employee[]
+  ): Employee | null {
+    if (!employee || !employee.reportingManagerId) return null;
+    return (
+      allEmployees.find(
+        (m) =>
+          m.id !== employee.id &&
+          this.matchesEmployeeRef(m, employee.reportingManagerId)
+      ) || null
+    );
+  },
+
+  /**
+   * Returns strictly the direct reports whose reportingManagerId points to `viewer`.
+   */
+  getDirectReports(
+    viewer: Employee | null,
+    allEmployees: Employee[]
+  ): Employee[] {
+    if (!viewer) return [];
+    const viewerNormId = this.normalizeEmpId(viewer.id);
+    const viewerNormEcode = this.normalizeEmpId(viewer.ecode);
+
+    return allEmployees.filter((emp) => {
+      const empNormId = this.normalizeEmpId(emp.id);
+      const empNormEcode = this.normalizeEmpId(emp.ecode);
+      if (empNormId === viewerNormId || (empNormEcode && empNormEcode === viewerNormEcode)) {
+        return false;
+      }
+      return this.matchesEmployeeRef(viewer, emp.reportingManagerId);
+    });
+  },
+
+  /**
+   * Returns true if `targetEmployeeId` belongs to a direct report of `viewer`.
+   */
+  isDirectReport(
+    viewer: Employee | null,
+    targetEmployeeId: string,
+    allEmployees: Employee[]
+  ): boolean {
+    if (!viewer || !targetEmployeeId) return false;
+    const targetNorm = this.normalizeEmpId(targetEmployeeId);
+    if (!targetNorm) return false;
+    return this.getDirectReports(viewer, allEmployees).some(
+      (dr) =>
+        this.normalizeEmpId(dr.id) === targetNorm ||
+        this.normalizeEmpId(dr.ecode) === targetNorm
+    );
+  },
+
+  /**
    * Returns true if `viewer` is the assigned Reporting Manager of the employee who submitted the request.
+   * Always resolves against the employee's current reportingManagerId so previously submitted
+   * pending requests are routed to their current Reporting Manager without getting orphaned.
    */
   isReportingManagerOfRequest(
     viewer: Employee | null,
-    request: { employeeId: string; reportingManagerId?: string },
+    request: { employeeId: string; employeeName?: string; reportingManagerId?: string },
     allEmployees: Employee[]
   ): boolean {
     if (!viewer) return false;
@@ -131,22 +212,32 @@ export const PermissionsService = {
     const reqEmpNormId = this.normalizeEmpId(request.employeeId);
 
     // An employee cannot be the approving reporting manager for their own request
-    if (viewerNormId === reqEmpNormId || viewerNormEcode === reqEmpNormId) {
+    if (
+      (reqEmpNormId && (viewerNormId === reqEmpNormId || viewerNormEcode === reqEmpNormId)) ||
+      (request.employeeName &&
+        viewer.name &&
+        request.employeeName.trim().toLowerCase() === viewer.name.trim().toLowerCase())
+    ) {
       return false;
     }
 
     const targetEmp = allEmployees.find(
       (e) =>
-        this.normalizeEmpId(e.id) === reqEmpNormId ||
-        this.normalizeEmpId(e.ecode) === reqEmpNormId
+        (reqEmpNormId &&
+          (this.normalizeEmpId(e.id) === reqEmpNormId ||
+            this.normalizeEmpId(e.ecode) === reqEmpNormId)) ||
+        (request.employeeName &&
+          e.name.trim().toLowerCase() === request.employeeName.trim().toLowerCase())
     );
 
-    const effectiveManagerId =
+    // Prefer the employee's current reportingManagerId from the directory so previously
+    // applied requests stay linked to their current Reporting Manager; fall back to
+    // the request's stored reportingManagerId if the employee record is unavailable.
+    const effectiveManagerRef =
       targetEmp?.reportingManagerId || request.reportingManagerId || '';
-    const managerNorm = this.normalizeEmpId(effectiveManagerId);
 
-    if (!managerNorm) return false;
-    return managerNorm === viewerNormId || managerNorm === viewerNormEcode;
+    if (!effectiveManagerRef) return false;
+    return this.matchesEmployeeRef(viewer, effectiveManagerRef);
   },
 
   /**
@@ -155,7 +246,7 @@ export const PermissionsService = {
    */
   canManageLeaveOrRegularization(
     viewer: Employee | null,
-    request: { employeeId: string; reportingManagerId?: string },
+    request: { employeeId: string; employeeName?: string; reportingManagerId?: string },
     allEmployees: Employee[]
   ): boolean {
     if (!viewer) return false;

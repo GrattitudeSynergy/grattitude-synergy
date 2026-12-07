@@ -33,6 +33,8 @@ interface AdminMonthlyAttendanceRegisterProps {
   attendanceRecords: ShowupAttendanceRecord[];
   leaveRequests: ShowupLeaveRequest[];
   holidays: ShowupHoliday[];
+  title?: string;
+  subtitle?: string;
 }
 
 type DayCellCode = 'P' | 'L' | 'HD' | 'LV' | 'H' | 'WO' | 'A' | '-';
@@ -51,7 +53,14 @@ interface DayEvaluation {
 
 export const AdminMonthlyAttendanceRegister: React.FC<
   AdminMonthlyAttendanceRegisterProps
-> = ({ employees, attendanceRecords, leaveRequests, holidays }) => {
+> = ({
+  employees,
+  attendanceRecords,
+  leaveRequests,
+  holidays,
+  title = 'Admin Organization-Wide Monthly & Past Attendance Register',
+  subtitle = 'Inspect full monthly attendance sheets, day-by-day status grids, and historical check-in/check-out logs for every employee across any month.',
+}) => {
   const { showToast } = useToast();
 
   // YYYY-MM state (defaults to current month)
@@ -431,12 +440,10 @@ export const AdminMonthlyAttendanceRegister: React.FC<
         title={
           <div className="flex items-center gap-2">
             <CalendarDays className="w-4 h-4 text-sky-600" />
-            <span>
-              Admin Organization-Wide Monthly &amp; Past Attendance Register
-            </span>
+            <span>{title}</span>
           </div>
         }
-        subtitle="Inspect full monthly attendance sheets, day-by-day status grids, and historical check-in/check-out logs for every employee across any month."
+        subtitle={subtitle}
         action={
           <div className="flex flex-wrap items-center gap-2">
             <div className="inline-flex rounded-lg border border-neutral-200 p-0.5 bg-neutral-50">

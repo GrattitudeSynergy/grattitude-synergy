@@ -73,6 +73,7 @@ export const ShowUpModule: React.FC<{
   const { showToast } = useToast();
   const [activeTab, setActiveTab] = useState<
     | 'who-is-in-office'
+    | 'team-attendance'
     | 'employee-monitoring'
     | 'monthly-register'
     | 'shift-management'
@@ -771,15 +772,40 @@ export const ShowUpModule: React.FC<{
     currentEmployee.ecode
   );
 
-  const hasDirectReports = employees.some((e) => {
-    const mgrNorm = PermissionsService.normalizeEmpId(e.reportingManagerId);
+  const directReports = PermissionsService.getDirectReports(
+    currentEmployee,
+    employees
+  );
+  const hasDirectReports = directReports.length > 0;
+  const canAccessTeamAttendance = !isAdmin && (hasDirectReports || isManager);
+
+  const directReportNormSet = new Set<string>();
+  directReports.forEach((dr) => {
+    const nid = PermissionsService.normalizeEmpId(dr.id);
+    const nec = PermissionsService.normalizeEmpId(dr.ecode);
+    if (nid) directReportNormSet.add(nid);
+    if (nec) directReportNormSet.add(nec);
+  });
+
+  const directReportAttendance = attendance.filter((rec) => {
+    const recId = PermissionsService.normalizeEmpId(rec.employeeId);
+    const recEc = PermissionsService.normalizeEmpId(rec.employeeEcode);
     return (
-      mgrNorm !== '' &&
-      (mgrNorm === currentNormId || mgrNorm === currentNormEcode)
+      (recId && directReportNormSet.has(recId)) ||
+      (recEc && directReportNormSet.has(recEc))
     );
   });
 
+  const directReportLeaveRequests = leaveRequests.filter((req) =>
+    PermissionsService.isReportingManagerOfRequest(currentEmployee, req, employees)
+  );
+
   const canAccessManagerApprovalQueue = isAdmin || hasDirectReports || isManager;
+
+  const isPendingStatus = (status?: string): boolean => {
+    const s = (status || '').trim().toLowerCase();
+    return s === 'pending' || s.includes('pending');
+  };
 
   const approvalQueueLeaveRequests = leaveRequests.filter((req) =>
     PermissionsService.canManageLeaveOrRegularization(
@@ -808,12 +834,12 @@ export const ShowUpModule: React.FC<{
   });
 
   const pendingLeaveBadgeCount = canAccessManagerApprovalQueue
-    ? approvalQueueLeaveRequests.filter((r) => r.status === 'Pending').length
-    : myOwnLeaveRequests.filter((r) => r.status === 'Pending').length;
+    ? approvalQueueLeaveRequests.filter((r) => isPendingStatus(r.status)).length
+    : myOwnLeaveRequests.filter((r) => isPendingStatus(r.status)).length;
 
   const pendingRegBadgeCount = canAccessManagerApprovalQueue
-    ? approvalQueueRegularizations.filter((r) => r.status === 'Pending').length
-    : myOwnRegularizations.filter((r) => r.status === 'Pending').length;
+    ? approvalQueueRegularizations.filter((r) => isPendingStatus(r.status)).length
+    : myOwnRegularizations.filter((r) => isPendingStatus(r.status)).length;
 
   const visibleDocumentsCount = documents.filter(
     (d) =>
@@ -874,6 +900,16 @@ export const ShowUpModule: React.FC<{
       label: isAdmin ? 'My Attendance Punch' : 'Attendance & Virtual Punch',
       icon: <Clock className="w-3.5 h-3.5" />,
     },
+    ...(canAccessTeamAttendance
+      ? [
+          {
+            id: 'team-attendance',
+            label: 'Team Attendance (Direct Reports)',
+            icon: <Users className="w-3.5 h-3.5" />,
+            badge: directReports.length,
+          },
+        ]
+      : []),
     {
       id: 'leaves',
       label: 'Leave Management (EL / CSL / AL / WFH)',
@@ -1046,6 +1082,43 @@ export const ShowUpModule: React.FC<{
             leaveBalance={myLeaveBalance}
           />
           <AttendanceCalendar records={myAttendance} holidays={holidays} />
+        </div>
+      )}
+
+      {/* TAB 1B: MANAGER TEAM ATTENDANCE (STRICTLY DIRECT REPORTS ONLY) */}
+      {activeTab === 'team-attendance' && canAccessTeamAttendance && (
+        <div className="space-y-6">
+          {directReports.length === 0 ? (
+            <Card
+              title="Team Attendance (Direct Reports)"
+              subtitle="Attendance records for employees who report directly to you."
+            >
+              <EmptyState
+                title="No Direct Reports Assigned"
+                description="Once employees are assigned to you as their Reporting Manager in the Employee Directory, their daily and monthly attendance records will appear here."
+              />
+            </Card>
+          ) : (
+            <>
+              <WhoIsInOfficeDashboard
+                employees={directReports}
+                attendanceRecords={directReportAttendance}
+                leaveRequests={directReportLeaveRequests}
+                holidays={holidays}
+                policy={policy}
+                hideGpsLocations={true}
+                scopeLabel="Team"
+              />
+              <AdminMonthlyAttendanceRegister
+                employees={directReports}
+                attendanceRecords={directReportAttendance}
+                leaveRequests={directReportLeaveRequests}
+                holidays={holidays}
+                title="Team Monthly & Past Attendance Register (Direct Reports)"
+                subtitle="Inspect daily status, punch-in/out logs, and monthly attendance calendars strictly for your assigned direct reports."
+              />
+            </>
+          )}
         </div>
       )}
 

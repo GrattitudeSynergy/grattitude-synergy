@@ -32,6 +32,8 @@ interface WhoIsInOfficeProps {
   holidays: ShowupHoliday[];
   policy: ShowupPolicyConfig;
   onViewLocationOnMap?: (record: ShowupAttendanceRecord) => void;
+  hideGpsLocations?: boolean;
+  scopeLabel?: string;
 }
 
 export const WhoIsInOfficeDashboard: React.FC<WhoIsInOfficeProps> = ({
@@ -41,6 +43,8 @@ export const WhoIsInOfficeDashboard: React.FC<WhoIsInOfficeProps> = ({
   holidays,
   policy,
   onViewLocationOnMap,
+  hideGpsLocations = false,
+  scopeLabel = 'Employees',
 }) => {
   const { showToast } = useToast();
   const [selectedDate, setSelectedDate] = useState<string>(() => {
@@ -385,7 +389,7 @@ export const WhoIsInOfficeDashboard: React.FC<WhoIsInOfficeProps> = ({
               <div className="relative inline-flex items-center gap-2 px-3 py-1 bg-white border border-neutral-300 rounded-lg shadow-2xs">
                 <Calendar className="w-3.5 h-3.5 text-sky-600" />
                 <span className="text-sm font-bold text-neutral-900 tracking-tight">
-                  Employees Information for <strong className="text-sky-700">{formattedDateTitle}</strong>
+                  {scopeLabel} Information for <strong className="text-sky-700">{formattedDateTitle}</strong>
                 </span>
                 <input
                   type="date"
@@ -681,7 +685,7 @@ export const WhoIsInOfficeDashboard: React.FC<WhoIsInOfficeProps> = ({
                             <strong>Punch Status:</strong>{' '}
                             <Badge variant="warning">{item.record?.status || 'Late'}</Badge>
                           </div>
-                          {firstInPunch?.gpsLocation && (
+                          {!hideGpsLocations && firstInPunch?.gpsLocation && (
                             <div className="pt-1 flex items-center gap-2 text-sky-700 font-mono">
                               <MapPin className="w-3 h-3" />
                               <span>
@@ -801,7 +805,7 @@ export const WhoIsInOfficeDashboard: React.FC<WhoIsInOfficeProps> = ({
                           <strong>Total Hours Logged:</strong>{' '}
                           {item.record?.totalHours || 0} hrs
                         </div>
-                        {firstInPunch?.gpsLocation && (
+                        {!hideGpsLocations && firstInPunch?.gpsLocation && (
                           <div className="pt-1 flex items-center gap-2 text-emerald-700 font-mono">
                             <MapPin className="w-3 h-3" />
                             <span>

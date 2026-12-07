@@ -187,9 +187,43 @@ export const MyProfilePage: React.FC<{
   };
 
   const empDocuments = documents.filter((d) => d.employeeId === targetEmployee.id);
-  const managerRecord = allEmployees.find(
-    (m) => m.id === targetEmployee.reportingManagerId
+  const managerRecord = PermissionsService.getReportingManager(
+    targetEmployee,
+    allEmployees
   );
+  const directReports = PermissionsService.getDirectReports(
+    currentEmployee,
+    allEmployees
+  );
+
+  // Strict RBAC for Inspect Directory Profile switcher:
+  // - Admin / CEO / Accounts: all employees
+  // - Managers with direct reports: themselves + their direct reports only
+  // - Regular employees: only themselves
+  const inspectableEmployees = (() => {
+    if (
+      PermissionsService.isAdminOrCEO(currentEmployee) ||
+      Boolean(currentEmployee.isAccountsStaff) ||
+      PermissionsService.isAccountsProfile(currentEmployee)
+    ) {
+      return allEmployees;
+    }
+    if (directReports.length > 0) {
+      const selfRecord =
+        allEmployees.find((e) => e.id === currentEmployee.id) || currentEmployee;
+      return [selfRecord, ...directReports];
+    }
+    return [currentEmployee];
+  })();
+
+  useEffect(() => {
+    if (
+      inspectableEmployees.length > 0 &&
+      !inspectableEmployees.some((e) => e.id === selectedEmpId)
+    ) {
+      setSelectedEmpId(currentEmployee.id);
+    }
+  }, [inspectableEmployees, selectedEmpId, currentEmployee.id]);
 
   return (
     <div className="space-y-5">
@@ -206,7 +240,7 @@ export const MyProfilePage: React.FC<{
                 .toUpperCase()}
             </div>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <h2 className="text-base font-bold text-neutral-900">
                   {targetEmployee.name}
                 </h2>
@@ -231,24 +265,39 @@ export const MyProfilePage: React.FC<{
               <p className="text-xs font-mono text-neutral-500 mt-0.5">
                 {targetEmployee.email}
               </p>
+              <div className="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-sky-50 border border-sky-200 text-[11px] text-sky-900">
+                <span className="font-semibold text-sky-700">Reporting Manager:</span>
+                {managerRecord ? (
+                  <span className="font-bold">
+                    {managerRecord.name} ({managerRecord.ecode})
+                    {managerRecord.designation ? ` • ${managerRecord.designation}` : ''}
+                  </span>
+                ) : (
+                  <span className="text-neutral-600 font-medium">
+                    Executive Root (None)
+                  </span>
+                )}
+              </div>
             </div>
           </div>
 
           <div className="flex items-center gap-4">
-            {/* Employee Switcher for Admin / Accounts / Manager inspection */}
-            {allEmployees.length > 1 && (
+            {/* Employee Switcher scoped to Admin / Accounts / Manager's Direct Reports */}
+            {inspectableEmployees.length > 1 && (
               <div>
                 <label className="block text-[10px] font-bold uppercase text-neutral-500 mb-1">
-                  Inspect Directory Profile
+                  {PermissionsService.isAdminOrCEO(currentEmployee)
+                    ? 'Inspect Directory Profile'
+                    : 'View My Profile / Direct Reports'}
                 </label>
                 <select
                   value={selectedEmpId}
                   onChange={(e) => setSelectedEmpId(e.target.value)}
                   className="px-3 py-1.5 text-xs font-bold border border-neutral-300 rounded-lg bg-neutral-50"
                 >
-                  {allEmployees.map((e) => (
+                  {inspectableEmployees.map((e) => (
                     <option key={e.id} value={e.id}>
-                      {e.ecode} — {e.name} ({e.role})
+                      {e.ecode} — {e.name} ({e.id === currentEmployee.id ? 'You' : e.role})
                     </option>
                   ))}
                 </select>
@@ -387,6 +436,21 @@ export const MyProfilePage: React.FC<{
               </div>
               <div className="md:col-span-2">
                 <label className="block text-xs font-bold text-neutral-700 mb-1">
+                  Assigned Reporting Manager
+                </label>
+                <input
+                  type="text"
+                  disabled
+                  value={
+                    managerRecord
+                      ? `${managerRecord.name} (${managerRecord.ecode}) — ${managerRecord.designation} • ${managerRecord.email}`
+                      : 'Executive Root (None)'
+                  }
+                  className="w-full px-3 py-2 text-xs font-medium border border-sky-200 rounded-lg bg-sky-50/70 text-sky-950"
+                />
+              </div>
+              <div className="md:col-span-2">
+                <label className="block text-xs font-bold text-neutral-700 mb-1">
                   Residential Address
                 </label>
                 <input
@@ -432,13 +496,19 @@ export const MyProfilePage: React.FC<{
                   {targetEmployee.department} • {targetEmployee.vertical}
                 </div>
               </div>
-              <div className="p-3 bg-neutral-50 border border-neutral-200 rounded-lg">
-                <div className="text-[11px] text-neutral-500">Reporting Manager</div>
+              <div className="p-3 bg-sky-50/70 border border-sky-200 rounded-lg">
+                <div className="text-[11px] font-semibold text-sky-700">Reporting Manager</div>
                 <div className="text-sm font-bold text-neutral-900 mt-0.5">
                   {managerRecord
                     ? `${managerRecord.name} (${managerRecord.ecode})`
                     : 'Executive Root (None)'}
                 </div>
+                {managerRecord && (
+                  <div className="text-[11px] text-neutral-600 mt-0.5">
+                    {managerRecord.designation} •{' '}
+                    <span className="font-mono">{managerRecord.email}</span>
+                  </div>
+                )}
               </div>
               <div className="p-3 bg-neutral-50 border border-neutral-200 rounded-lg">
                 <div className="text-[11px] text-neutral-500">Date of Joining</div>

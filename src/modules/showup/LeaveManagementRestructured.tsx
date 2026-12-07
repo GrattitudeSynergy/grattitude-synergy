@@ -14,6 +14,7 @@ import {
   FileSpreadsheet,
   History,
   ShieldCheck,
+  Users,
 } from 'lucide-react';
 import {
   Card,
@@ -66,10 +67,13 @@ export const LeaveManagementRestructured: React.FC<
 }) => {
   const { showToast } = useToast();
 
-  // 4 Main Required Sections + Admin Opening Balances
+  // 4 Main Required Sections + Unified Manager Team Approvals + Admin Opening Balances
   const [activeSection, setActiveSection] = useState<
-    'EL' | 'CSL' | 'AL' | 'WFH' | 'ADMIN_OPENING'
+    'EL' | 'CSL' | 'AL' | 'WFH' | 'TEAM_APPROVALS' | 'ADMIN_OPENING'
   >('EL');
+  const [teamApprovalStatusFilter, setTeamApprovalStatusFilter] = useState<
+    'Pending' | 'ALL' | 'Approved' | 'Rejected'
+  >('Pending');
 
   const [alTypes, setAlTypes] = useState<AdditionalLeaveTypeConfig[]>(
     SEED_ADDITIONAL_LEAVE_TYPES
@@ -203,14 +207,17 @@ export const LeaveManagementRestructured: React.FC<
     currentEmployee.ecode
   );
 
-  const hasDirectReports = employees.some((e) => {
-    const mgrNorm = PermissionsService.normalizeEmpId(e.reportingManagerId);
-    return (
-      mgrNorm !== '' &&
-      (mgrNorm === currentNormId || mgrNorm === currentNormEcode)
-    );
-  });
+  const directReports = useMemo(
+    () => PermissionsService.getDirectReports(currentEmployee, employees),
+    [currentEmployee, employees]
+  );
+  const hasDirectReports = directReports.length > 0;
   const canAccessApprovalQueue = isAdmin || isManager || hasDirectReports;
+
+  const isPendingStatus = (status?: string): boolean => {
+    const s = (status || '').trim().toLowerCase();
+    return s === 'pending' || s.includes('pending');
+  };
 
   // Ensure current month automated accrual (+1.5 EL and +1.0 CSL) is credited for the logged-in employee without duplication
   const currentMonthKey = new Date().toISOString().slice(0, 7);
@@ -521,6 +528,32 @@ export const LeaveManagementRestructured: React.FC<
           new Date(b.appliedAt).getTime() - new Date(a.appliedAt).getTime()
       );
   }, [wfhRequests, currentEmployee, employees]);
+
+  const pendingTeamLeaveCount = useMemo(
+    () => approvalQueueLeaveRequests.filter((r) => isPendingStatus(r.status)).length,
+    [approvalQueueLeaveRequests]
+  );
+  const pendingTeamWfhCount = useMemo(
+    () => approvalQueueWfhRequests.filter((r) => isPendingStatus(r.status)).length,
+    [approvalQueueWfhRequests]
+  );
+  const totalPendingTeamCount = pendingTeamLeaveCount + pendingTeamWfhCount;
+
+  const filteredTeamLeaveRequests = useMemo(() => {
+    return approvalQueueLeaveRequests.filter((r) => {
+      if (teamApprovalStatusFilter === 'ALL') return true;
+      if (teamApprovalStatusFilter === 'Pending') return isPendingStatus(r.status);
+      return r.status === teamApprovalStatusFilter;
+    });
+  }, [approvalQueueLeaveRequests, teamApprovalStatusFilter]);
+
+  const filteredTeamWfhRequests = useMemo(() => {
+    return approvalQueueWfhRequests.filter((r) => {
+      if (teamApprovalStatusFilter === 'ALL') return true;
+      if (teamApprovalStatusFilter === 'Pending') return isPendingStatus(r.status);
+      return r.status === teamApprovalStatusFilter;
+    });
+  }, [approvalQueueWfhRequests, teamApprovalStatusFilter]);
 
   // Apply for EL, CSL, or AL
   const handleSubmitLeaveApplication = async (e: React.FormEvent) => {
@@ -1613,6 +1646,57 @@ export const LeaveManagementRestructured: React.FC<
 
   return (
     <div className="space-y-5">
+      {/* Manager / Admin Unified Team Leave Requests Banner */}
+      {canAccessApprovalQueue && (
+        <div
+          className={`p-4 rounded-xl border flex flex-wrap items-center justify-between gap-3 transition-all ${
+            activeSection === 'TEAM_APPROVALS'
+              ? 'bg-amber-50 border-amber-400 ring-2 ring-amber-400/20'
+              : totalPendingTeamCount > 0
+              ? 'bg-amber-50/80 border-amber-300'
+              : 'bg-white border-neutral-200'
+          }`}
+        >
+          <div className="flex items-start gap-3">
+            <div className="w-9 h-9 rounded-lg bg-amber-100 text-amber-800 flex items-center justify-center shrink-0">
+              <Users className="w-4 h-4" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-xs font-extrabold uppercase tracking-wide text-neutral-900">
+                  {isAdmin
+                    ? 'Organization Leave & WFH Approval Queue'
+                    : 'Manager Team Leave & WFH Requests'}
+                </span>
+                <Badge variant={totalPendingTeamCount > 0 ? 'warning' : 'success'}>
+                  {totalPendingTeamCount} Pending
+                </Badge>
+                {!isAdmin && (
+                  <Badge variant="neutral">
+                    {directReports.length} Direct Report{directReports.length === 1 ? '' : 's'}
+                  </Badge>
+                )}
+              </div>
+              <p className="text-[11px] text-neutral-600 mt-0.5">
+                {isAdmin
+                  ? 'Review and approve or reject all pending and previously submitted leave & WFH requests across the organization.'
+                  : 'View and approve/reject all current and previously submitted pending leave & WFH requests strictly from your assigned direct reports.'}
+              </p>
+            </div>
+          </div>
+          <Button
+            size="sm"
+            variant={activeSection === 'TEAM_APPROVALS' ? 'primary' : 'secondary'}
+            icon={<Users className="w-4 h-4" />}
+            onClick={() => setActiveSection('TEAM_APPROVALS')}
+          >
+            {activeSection === 'TEAM_APPROVALS'
+              ? `Viewing Team Requests (${totalPendingTeamCount} Pending)`
+              : `Open Team Leave Requests (${totalPendingTeamCount} Pending)`}
+          </Button>
+        </div>
+      )}
+
       {/* 4 Main Leave Management Sections Selector (+ Admin Opening Balance Option) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
         {/* Card 1: Earned Leaves (EL) */}
@@ -3063,8 +3147,273 @@ export const LeaveManagementRestructured: React.FC<
         </div>
       )}
 
+      {/* UNIFIED MANAGER / ADMIN TEAM LEAVE & WFH APPROVAL QUEUE */}
+      {activeSection === 'TEAM_APPROVALS' && canAccessApprovalQueue && (
+        <div className="space-y-5">
+          {/* Reporting Scope & Status Filter Card */}
+          <Card
+            title={
+              isAdmin
+                ? 'All Organization Leave & WFH Requests (Admin View)'
+                : 'Direct Reports Leave & WFH Requests (Manager View)'
+            }
+            subtitle={
+              isAdmin
+                ? 'Includes all pending, previously submitted, approved, and rejected leave applications across every leave category.'
+                : 'Strictly linked to your reporting hierarchy: displays all pending (including previously submitted) and past leave/WFH requests from your direct reports only.'
+            }
+            action={
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(['Pending', 'ALL', 'Approved', 'Rejected'] as const).map((statusOpt) => (
+                  <button
+                    key={statusOpt}
+                    type="button"
+                    onClick={() => setTeamApprovalStatusFilter(statusOpt)}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+                      teamApprovalStatusFilter === statusOpt
+                        ? 'bg-neutral-900 text-white border-neutral-900'
+                        : 'bg-white text-neutral-700 border-neutral-300 hover:bg-neutral-50'
+                    }`}
+                  >
+                    {statusOpt === 'ALL'
+                      ? `All (${approvalQueueLeaveRequests.length + approvalQueueWfhRequests.length})`
+                      : statusOpt === 'Pending'
+                      ? `Pending (${totalPendingTeamCount})`
+                      : statusOpt}
+                  </button>
+                ))}
+              </div>
+            }
+          >
+            {!isAdmin && (
+              <div className="mb-4 p-3 rounded-lg bg-neutral-50 border border-neutral-200 flex flex-wrap items-center gap-2 text-xs">
+                <span className="font-bold text-neutral-700">
+                  Your Direct Reports ({directReports.length}):
+                </span>
+                {directReports.length === 0 ? (
+                  <span className="text-neutral-500">
+                    No employees are currently assigned with you as their Reporting Manager.
+                  </span>
+                ) : (
+                  directReports.map((dr) => (
+                    <Badge key={dr.id} variant="neutral">
+                      {dr.name} ({dr.ecode})
+                    </Badge>
+                  ))
+                )}
+              </div>
+            )}
+
+            {filteredTeamLeaveRequests.length === 0 ? (
+              <EmptyState
+                title={
+                  teamApprovalStatusFilter === 'Pending'
+                    ? 'No Pending Team Leave Requests'
+                    : 'No Team Leave Requests Match This Filter'
+                }
+                description={
+                  isAdmin
+                    ? 'All leave requests across EL, CSL, and AL matching this filter will appear here.'
+                    : 'Leave requests submitted by your direct reports (including any previously applied pending requests) will appear here.'
+                }
+              />
+            ) : (
+              <Table
+                headers={[
+                  'Employee',
+                  'Leave Type',
+                  'Dates & Days',
+                  'Applied On',
+                  'Reason',
+                  'Collision Check',
+                  'Status',
+                  'Actions',
+                ]}
+              >
+                {filteredTeamLeaveRequests.map((req) => {
+                  const empRec = employees.find(
+                    (e) =>
+                      PermissionsService.normalizeEmpId(e.id) ===
+                        PermissionsService.normalizeEmpId(req.employeeId) ||
+                      PermissionsService.normalizeEmpId(e.ecode) ===
+                        PermissionsService.normalizeEmpId(req.employeeId)
+                  );
+                  const collisions = PolicyEngine.detectLeaveCollisions(
+                    req,
+                    approvalQueueLeaveRequests
+                  );
+                  const reqIsPending = isPendingStatus(req.status);
+                  return (
+                    <tr key={req.id} className="hover:bg-neutral-50">
+                      <td className="px-3 py-2.5 text-xs">
+                        <div className="font-bold text-neutral-900">
+                          {req.employeeName || empRec?.name || req.employeeId}
+                        </div>
+                        <div className="text-[11px] text-neutral-500 font-mono">
+                          {empRec?.ecode || req.employeeId}
+                          {empRec?.department ? ` • ${empRec.department}` : ''}
+                        </div>
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <Badge variant="info">{req.leaveType}</Badge>
+                      </td>
+                      <td className="px-3 py-2.5 text-xs font-mono">
+                        {req.startDate} → {req.endDate} ({req.days}d)
+                      </td>
+                      <td className="px-3 py-2.5 text-xs font-mono text-neutral-500">
+                        {req.appliedAt
+                          ? new Date(req.appliedAt).toLocaleDateString()
+                          : '—'}
+                      </td>
+                      <td className="px-3 py-2.5 text-xs text-neutral-600 max-w-xs">
+                        {req.reason || '—'}
+                      </td>
+                      <td className="px-3 py-2.5">
+                        {collisions.length > 0 ? (
+                          <Badge variant="warning">
+                            Overlaps: {collisions.map((c) => c.employeeName).join(', ')}
+                          </Badge>
+                        ) : (
+                          <Badge variant="success">No Overlap</Badge>
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <Badge
+                          variant={
+                            req.status === 'Approved'
+                              ? 'success'
+                              : req.status === 'Rejected'
+                              ? 'danger'
+                              : 'warning'
+                          }
+                        >
+                          {req.status}
+                        </Badge>
+                      </td>
+                      <td className="px-3 py-2.5">
+                        {reqIsPending ? (
+                          <div className="flex items-center gap-1.5">
+                            <Button
+                              size="xs"
+                              variant="success"
+                              onClick={() => handleReviewLeave(req, 'Approved')}
+                            >
+                              Approve
+                            </Button>
+                            <Button
+                              size="xs"
+                              variant="danger"
+                              onClick={() => handleReviewLeave(req, 'Rejected')}
+                            >
+                              Reject
+                            </Button>
+                          </div>
+                        ) : (
+                          <span className="text-xs text-neutral-400">
+                            {req.reviewedBy || 'Reviewed'}
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </Table>
+            )}
+          </Card>
+
+          {/* Direct Reports WFH Requests */}
+          <Card
+            title={
+              isAdmin
+                ? 'Work From Home (WFH) Requests — Organization Queue'
+                : 'Work From Home (WFH) Requests — Direct Reports'
+            }
+            subtitle="Approve or reject Work From Home requests submitted by your team."
+          >
+            {filteredTeamWfhRequests.length === 0 ? (
+              <EmptyState
+                title="No WFH Requests Match This Filter"
+                description="WFH requests submitted by your direct reports will appear here."
+              />
+            ) : (
+              <Table
+                headers={[
+                  'Employee',
+                  'Dates & Days',
+                  'Applied On',
+                  'Reason',
+                  'Status',
+                  'Actions',
+                ]}
+              >
+                {filteredTeamWfhRequests.map((req) => {
+                  const reqIsPending = isPendingStatus(req.status);
+                  return (
+                    <tr key={req.id} className="hover:bg-neutral-50">
+                      <td className="px-3 py-2.5 text-xs font-bold text-neutral-900">
+                        {req.employeeName}
+                      </td>
+                      <td className="px-3 py-2.5 text-xs font-mono">
+                        {req.startDate} → {req.endDate} ({req.days}d)
+                      </td>
+                      <td className="px-3 py-2.5 text-xs font-mono text-neutral-500">
+                        {req.appliedAt
+                          ? new Date(req.appliedAt).toLocaleDateString()
+                          : '—'}
+                      </td>
+                      <td className="px-3 py-2.5 text-xs text-neutral-600">
+                        {req.reason || '—'}
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <Badge
+                          variant={
+                            req.status === 'Approved'
+                              ? 'success'
+                              : req.status === 'Rejected'
+                              ? 'danger'
+                              : 'warning'
+                          }
+                        >
+                          {req.status}
+                        </Badge>
+                      </td>
+                      <td className="px-3 py-2.5">
+                        {reqIsPending ? (
+                          <div className="flex items-center gap-1.5">
+                            <Button
+                              size="xs"
+                              variant="success"
+                              onClick={() => handleReviewWfh(req, 'Approved')}
+                            >
+                              Approve
+                            </Button>
+                            <Button
+                              size="xs"
+                              variant="danger"
+                              onClick={() => handleReviewWfh(req, 'Rejected')}
+                            >
+                              Reject
+                            </Button>
+                          </div>
+                        ) : (
+                          <span className="text-xs text-neutral-400">
+                            {req.reviewedBy || 'Reviewed'}
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </Table>
+            )}
+          </Card>
+        </div>
+      )}
+
       {/* Personal Leave Applications Across EL, CSL, AL */}
-      {activeSection !== 'WFH' && activeSection !== 'ADMIN_OPENING' && (
+      {activeSection !== 'WFH' &&
+        activeSection !== 'ADMIN_OPENING' &&
+        activeSection !== 'TEAM_APPROVALS' && (
         <Card
           title={`My Submitted ${
             activeSection === 'EL'
