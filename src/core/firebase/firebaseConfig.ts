@@ -519,6 +519,8 @@ if (syncChannel) {
   syncChannel.onmessage = (event) => {
     const { type, collectionName } = event.data || {};
     if (type === 'COLLECTION_UPDATED' && collectionName) {
+      // Clear stale in-memory cache so this tab re-reads the updated localStorage state
+      memoryCollectionStore.delete(collectionName);
       notifyCollectionListeners(collectionName);
     } else if (type === 'AUTH_UPDATED') {
       notifyAuthListeners();
@@ -563,16 +565,27 @@ function saveDeletedDocTimestamps(map: Record<string, number>): void {
 const memoryCollectionStore = new Map<string, Record<string, any>>();
 
 function readLocalCollection<T extends { id: string }>(collectionName: string): Record<string, T> {
+  const deletedDocs = getDeletedDocsMap();
+  const stripDeleted = (source: Record<string, any>): Record<string, T> => {
+    const out: Record<string, T> = {};
+    for (const [k, v] of Object.entries(source || {})) {
+      if (!v || deletedDocs[`${collectionName}:${k}`]) continue;
+      out[k] = v as T;
+    }
+    return out;
+  };
+
   const mem = memoryCollectionStore.get(collectionName);
   if (mem) {
-    return { ...mem } as Record<string, T>;
+    return stripDeleted(mem);
   }
   try {
     const raw = localStorage.getItem(`${STORAGE_PREFIX}${collectionName}`);
     if (!raw) return {};
     const parsed = JSON.parse(raw);
-    memoryCollectionStore.set(collectionName, parsed);
-    return parsed;
+    const cleaned = stripDeleted(parsed);
+    memoryCollectionStore.set(collectionName, cleaned);
+    return { ...cleaned };
   } catch {
     return {};
   }
@@ -1098,6 +1111,10 @@ function applyIncomingPacketToLocal(payload: any): void {
       }
     } else if (action === 'set' || action === 'update') {
       if (deletedDocs[docKey]) {
+        // Uploaded documents get a unique docId per upload; once deleted, NEVER resurrect them.
+        if (collectionName === 'showup_documents') {
+          return;
+        }
         const knownDelTs = deletedTs[docKey] || 0;
         // CRITICAL: Never allow an older replayed `set`/`update` (e.g. an attachment fetched
         // in Pass 2 after an inline `delete` ran in Pass 1) to resurrect a deleted document!
@@ -1134,6 +1151,40 @@ function applyIncomingPacketToLocal(payload: any): void {
         writeLocalCollection('employees', reconciled.employees, false);
         migrateExistingLeaveAndRegularizationPermissions();
       }
+    }
+  } else if (
+    payload.type === 'SYNC_DELETED_DOCS' &&
+    payload.collectionName &&
+    Array.isArray(payload.deletedIds)
+  ) {
+    const colName = String(payload.collectionName);
+    const deletedDocs = getDeletedDocsMap();
+    const deletedTs = getDeletedDocTimestamps();
+    const map = readLocalCollection<any>(colName);
+    let mapChanged = false;
+    let delChanged = false;
+    const nowTs = payload.timestamp ? new Date(payload.timestamp).getTime() : Date.now();
+
+    for (const rawId of payload.deletedIds) {
+      const docId = String(rawId || '').trim();
+      if (!docId) continue;
+      const docKey = `${colName}:${docId}`;
+      if (!deletedDocs[docKey]) {
+        deletedDocs[docKey] = true;
+        delChanged = true;
+      }
+      deletedTs[docKey] = Math.max(deletedTs[docKey] || 0, nowTs);
+      if (map[docId]) {
+        delete map[docId];
+        mapChanged = true;
+      }
+    }
+    if (delChanged) {
+      saveDeletedDocsMap(deletedDocs);
+      saveDeletedDocTimestamps(deletedTs);
+    }
+    if (mapChanged) {
+      writeLocalCollection(colName, map, false);
     }
   } else if (payload.type === 'AUTH_ACCOUNT_UPSERT' && payload.emailKey && payload.account) {
     if (OBSOLETE_TEST_EMPLOYEE_IDS.has(payload.account.uid)) {
@@ -1554,7 +1605,23 @@ async function pushAuthAccountToCentralServer(
 
 export const FirestoreEngine = {
   async forceCloudSync(): Promise<void> {
+    memoryCollectionStore.clear();
     await pullCloudEventLog();
+  },
+
+  async broadcastDeletedDocs(collectionName: string): Promise<void> {
+    const deletedDocs = getDeletedDocsMap();
+    const prefix = `${collectionName}:`;
+    const deletedIds = Object.keys(deletedDocs)
+      .filter((k) => deletedDocs[k] && k.startsWith(prefix))
+      .map((k) => k.slice(prefix.length));
+    if (deletedIds.length === 0) return;
+    await broadcastCloudRealtimePacket({
+      type: 'SYNC_DELETED_DOCS',
+      collectionName,
+      deletedIds,
+      timestamp: new Date().toISOString(),
+    });
   },
 
   subscribeCollection<T extends { id: string }>(

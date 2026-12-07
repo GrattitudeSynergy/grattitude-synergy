@@ -95,11 +95,16 @@ export const DocumentVaultView: React.FC<{
   const handleRefreshDocuments = async () => {
     setRefreshing(true);
     try {
+      if (isAdmin) {
+        await FirestoreEngine.broadcastDeletedDocs('showup_documents');
+      }
       await FirestoreEngine.forceCloudSync();
       showToast(
         'success',
         'Documents Synced',
-        'Checked cloud storage for the latest Employee Documents.'
+        isAdmin
+          ? 'Synced latest documents and pushed all deletions to every employee device.'
+          : 'Checked cloud storage for the latest Employee Documents.'
       );
     } finally {
       setRefreshing(false);
@@ -360,6 +365,7 @@ export const DocumentVaultView: React.FC<{
     setDeleting(true);
     try {
       await FirestoreEngine.deleteDocument('showup_documents', target.id);
+      await FirestoreEngine.broadcastDeletedDocs('showup_documents');
       await AuditService.log({
         action: 'DOCUMENT_DELETED',
         actor: currentEmployee,
