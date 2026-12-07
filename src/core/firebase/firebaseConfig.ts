@@ -78,6 +78,7 @@ const STORAGE_PREFIX = 'gs_firestore_v1_';
 const AUTH_ACCOUNTS_KEY = 'gs_firebase_auth_accounts_v1';
 const AUTH_SESSION_KEY = 'gs_firebase_auth_session_v1';
 const DELETED_DOCS_KEY = 'gs_firestore_deleted_docs_v1';
+const DELETED_DOC_TIMESTAMPS_KEY = 'gs_firestore_deleted_ts_v1';
 
 const STATIC_SEED_COLLECTION_NAMES = [
   'perform_kpi_masters',
@@ -542,11 +543,36 @@ function saveDeletedDocsMap(map: Record<string, boolean>): void {
   }
 }
 
+function getDeletedDocTimestamps(): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(DELETED_DOC_TIMESTAMPS_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveDeletedDocTimestamps(map: Record<string, number>): void {
+  try {
+    localStorage.setItem(DELETED_DOC_TIMESTAMPS_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+const memoryCollectionStore = new Map<string, Record<string, any>>();
+
 function readLocalCollection<T extends { id: string }>(collectionName: string): Record<string, T> {
+  const mem = memoryCollectionStore.get(collectionName);
+  if (mem) {
+    return { ...mem } as Record<string, T>;
+  }
   try {
     const raw = localStorage.getItem(`${STORAGE_PREFIX}${collectionName}`);
     if (!raw) return {};
-    return JSON.parse(raw);
+    const parsed = JSON.parse(raw);
+    memoryCollectionStore.set(collectionName, parsed);
+    return parsed;
   } catch {
     return {};
   }
@@ -557,10 +583,34 @@ function writeLocalCollection<T extends { id: string }>(
   map: Record<string, T>,
   broadcastToTabs = true
 ): void {
+  memoryCollectionStore.set(collectionName, { ...map });
   try {
     localStorage.setItem(`${STORAGE_PREFIX}${collectionName}`, JSON.stringify(map));
   } catch (e) {
-    console.error('Storage write error:', e);
+    // QuotaExceededError fallback: keep full payloads in memoryCollectionStore and
+    // persist a trimmed copy (preserving Leave Calculation Summary PDFs) in localStorage
+    if (collectionName === 'showup_documents') {
+      try {
+        const trimmed: Record<string, any> = {};
+        const entries = Object.entries(map).sort((a: any, b: any) =>
+          String(b[1]?.uploadedAt || '').localeCompare(String(a[1]?.uploadedAt || ''))
+        );
+        for (const [k, v] of entries) {
+          const item: any = v;
+          if (item?.category === 'Leave Calculation Summary') {
+            trimmed[k] = item;
+          } else {
+            const { fileDataUrl: _omit, ...metaOnly } = item || {};
+            trimmed[k] = metaOnly;
+          }
+        }
+        localStorage.setItem(`${STORAGE_PREFIX}${collectionName}`, JSON.stringify(trimmed));
+      } catch {
+        console.error('Storage write error (fallback):', e);
+      }
+    } else {
+      console.error('Storage write error:', e);
+    }
   }
   notifyCollectionListeners(collectionName);
   if (broadcastToTabs) {
@@ -814,6 +864,7 @@ function reconcileEmployeesAndAuth(
 
 let centralSyncInitialized = false;
 let cloudEventLogPullPromise: Promise<void> = Promise.resolve();
+let cloudRateLimitRetryCount = 0;
 const PROCESSED_CLOUD_IDS_KEY = 'gs_cloud_processed_ids_v1';
 
 function loadProcessedCloudIds(): Set<string> {
@@ -1015,11 +1066,23 @@ function applyIncomingPacketToLocal(payload: any): void {
     }
 
     const deletedDocs = getDeletedDocsMap();
+    const deletedTs = getDeletedDocTimestamps();
+    const docKey = `${collectionName}:${docId}`;
+    const eventTs = payload.timestamp
+      ? new Date(payload.timestamp).getTime()
+      : data?.updatedAt
+      ? new Date(data.updatedAt).getTime()
+      : data?.uploadedAt
+      ? new Date(data.uploadedAt).getTime()
+      : 0;
     const map = readLocalCollection<any>(collectionName);
 
     if (action === 'delete') {
-      deletedDocs[`${collectionName}:${docId}`] = true;
+      deletedDocs[docKey] = true;
       saveDeletedDocsMap(deletedDocs);
+      const effectiveDelTs = Math.max(deletedTs[docKey] || 0, eventTs || Date.now());
+      deletedTs[docKey] = effectiveDelTs;
+      saveDeletedDocTimestamps(deletedTs);
       if (map[docId]) {
         delete map[docId];
         writeLocalCollection(collectionName, map, false);
@@ -1034,8 +1097,14 @@ function applyIncomingPacketToLocal(payload: any): void {
         saveStoredAccounts(accs);
       }
     } else if (action === 'set' || action === 'update') {
-      if (deletedDocs[`${collectionName}:${docId}`]) {
-        delete deletedDocs[`${collectionName}:${docId}`];
+      if (deletedDocs[docKey]) {
+        const knownDelTs = deletedTs[docKey] || 0;
+        // CRITICAL: Never allow an older replayed `set`/`update` (e.g. an attachment fetched
+        // in Pass 2 after an inline `delete` ran in Pass 1) to resurrect a deleted document!
+        if (!eventTs || !knownDelTs || eventTs <= knownDelTs + 1000) {
+          return;
+        }
+        delete deletedDocs[docKey];
         saveDeletedDocsMap(deletedDocs);
       }
       const existing = map[docId] || { id: docId };
@@ -1142,6 +1211,7 @@ async function pullCloudEventLog(): Promise<void> {
       // Pass 2: Fetch unprocessed attachments NEWEST-FIRST so freshly uploaded documents
       // (such as Leave Calculation Summary PDFs) are always fetched before older history
       // and never lost to ntfy.sh's per-IP attachment rate limit.
+      let hitRateLimit = false;
       if (attachmentMessages.length > 0) {
         const newestFirst = [...attachmentMessages].reverse().slice(0, 20);
         const fetchedAttachments: Array<{ time: number; id?: string; data: any }> = [];
@@ -1149,11 +1219,12 @@ async function pullCloudEventLog(): Promise<void> {
         for (let i = 0; i < newestFirst.length; i++) {
           const outer = newestFirst[i];
           if (i > 0) {
-            await new Promise((resolve) => setTimeout(resolve, 140));
+            await new Promise((resolve) => setTimeout(resolve, 160));
           }
           const result = await resolveCloudOuterMessageDetailed(outer);
           if (result.rateLimited) {
-            // Stop immediately without marking as processed so next poll retries cleanly
+            // Stop immediately without marking as processed so retry picks it up cleanly
+            hitRateLimit = true;
             break;
           }
           if (result.data) {
@@ -1171,7 +1242,11 @@ async function pullCloudEventLog(): Promise<void> {
         // Apply fetched attachments in chronological order so newer mutations win
         fetchedAttachments.sort((a, b) => a.time - b.time);
         for (const item of fetchedAttachments) {
-          applyIncomingPacketToLocal(item.data);
+          const packetWithTime =
+            item.data && !item.data.timestamp && item.time
+              ? { ...item.data, timestamp: new Date(item.time * 1000).toISOString() }
+              : item.data;
+          applyIncomingPacketToLocal(packetWithTime);
           if (item.id) {
             processedCloudMessageIds.add(item.id);
             processedIdsChanged = true;
@@ -1181,6 +1256,15 @@ async function pullCloudEventLog(): Promise<void> {
 
       if (processedIdsChanged) {
         saveProcessedCloudIds(processedCloudMessageIds);
+      }
+
+      if (hitRateLimit && cloudRateLimitRetryCount < 3) {
+        cloudRateLimitRetryCount += 1;
+        setTimeout(() => {
+          void pullCloudEventLog();
+        }, 4500 * cloudRateLimitRetryCount);
+      } else if (!hitRateLimit) {
+        cloudRateLimitRetryCount = 0;
       }
     } catch {
       // Offline fallback: continues using local persistent cache
@@ -1469,6 +1553,10 @@ async function pushAuthAccountToCentralServer(
 // ============================================================================
 
 export const FirestoreEngine = {
+  async forceCloudSync(): Promise<void> {
+    await pullCloudEventLog();
+  },
+
   subscribeCollection<T extends { id: string }>(
     collectionName: string,
     callback: (items: T[]) => void
@@ -1737,6 +1825,9 @@ export const FirestoreEngine = {
     const deletedDocs = getDeletedDocsMap();
     deletedDocs[`${collectionName}:${docId}`] = true;
     saveDeletedDocsMap(deletedDocs);
+    const deletedTs = getDeletedDocTimestamps();
+    deletedTs[`${collectionName}:${docId}`] = Date.now();
+    saveDeletedDocTimestamps(deletedTs);
 
     const map = readLocalCollection<any>(collectionName);
     const targetDoc = map[docId];

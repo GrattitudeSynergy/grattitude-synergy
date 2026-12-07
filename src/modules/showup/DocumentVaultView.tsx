@@ -90,6 +90,46 @@ export const DocumentVaultView: React.FC<{
     null
   );
   const [deleting, setDeleting] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const handleRefreshDocuments = async () => {
+    setRefreshing(true);
+    try {
+      await FirestoreEngine.forceCloudSync();
+      showToast(
+        'success',
+        'Documents Synced',
+        'Checked cloud storage for the latest Employee Documents.'
+      );
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const handlePublishToAllEmployees = async (docItem: ShowupDocument) => {
+    const updatedDoc: ShowupDocument = {
+      ...docItem,
+      employeeId: 'ALL_EMPLOYEES',
+      employeeName: 'All Employees',
+      status: 'Verified',
+      verifiedBy: currentEmployee.name,
+      verifiedAt: new Date().toISOString(),
+      uploadedAt: new Date().toISOString(),
+    };
+    await FirestoreEngine.setDocument('showup_documents', docItem.id, updatedDoc);
+    await AuditService.log({
+      action: 'DOCUMENT_REPUBLISHED_ALL',
+      actor: currentEmployee,
+      targetId: docItem.id,
+      targetType: 'ShowupDocument',
+      details: `Re-published "${docItem.title}" (${docItem.fileName}) to All Employees.`,
+    });
+    showToast(
+      'success',
+      'Published to All Employees',
+      `"${docItem.title}" has been synced for all employees.`
+    );
+  };
 
   useEffect(() => {
     if (initialCategoryFilter) {
@@ -391,6 +431,15 @@ export const DocumentVaultView: React.FC<{
         subtitle="Access your personal corporate documents and Admin-published Leave Calculation Summaries."
         action={
           <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              icon={<RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />}
+              onClick={handleRefreshDocuments}
+              disabled={refreshing}
+            >
+              {refreshing ? 'Syncing...' : 'Refresh Documents'}
+            </Button>
             {isAdmin && (
               <Button
                 variant="secondary"
@@ -543,6 +592,16 @@ export const DocumentVaultView: React.FC<{
                           Reject
                         </Button>
                       )}
+                      {d.category === 'Leave Calculation Summary' && (
+                        <Button
+                          size="xs"
+                          variant="primary"
+                          icon={<Upload className="w-3 h-3" />}
+                          onClick={() => handlePublishToAllEmployees(d)}
+                        >
+                          Sync to All
+                        </Button>
+                      )}
                       <Button
                         size="xs"
                         variant="outline"
@@ -615,7 +674,13 @@ export const DocumentVaultView: React.FC<{
             </label>
             <select
               value={category}
-              onChange={(e) => setCategory(e.target.value as DocumentCategory)}
+              onChange={(e) => {
+                const nextCat = e.target.value as DocumentCategory;
+                setCategory(nextCat);
+                if (isAdmin && nextCat === 'Leave Calculation Summary') {
+                  setTargetEmployeeId('ALL_EMPLOYEES');
+                }
+              }}
               className="w-full px-3 py-2 text-xs font-bold border border-neutral-300 rounded-lg bg-white"
             >
               {categories.map((cat) => (
