@@ -30,7 +30,11 @@ import { FirestoreEngine } from '../../core/firebase/firebaseConfig';
 import { PermissionsService } from '../../core/services/permissionsService';
 import { AuditService } from '../../core/services/auditService';
 import { NotificationService } from '../../core/services/notificationService';
-import { SEED_GRADE_CONFIG, SEED_PERFORM_LOCK } from '../../core/seedData';
+import {
+  SEED_GRADE_CONFIG,
+  SEED_PERFORM_LOCK,
+  SEED_QUARTERLY_WEIGHTAGE_CONFIG,
+} from '../../core/seedData';
 import {
   TARGET_VALUE_TYPES,
   resolveTargetValueType,
@@ -56,6 +60,7 @@ import type {
   PerformScorecard,
   PerformScorecardItem,
   PerformGradeConfig,
+  PerformQuarterlyWeightageConfig,
   PerformLockConfig,
   PerformComment,
   AppraisalLifecycleStatus,
@@ -82,6 +87,8 @@ export const PerformModule: React.FC<{
   const [scorecards, setScorecards] = useState<PerformScorecard[]>([]);
   const [gradeConfig, setGradeConfig] =
     useState<PerformGradeConfig>(SEED_GRADE_CONFIG);
+  const [quarterlyWeights, setQuarterlyWeights] =
+    useState<PerformQuarterlyWeightageConfig>(SEED_QUARTERLY_WEIGHTAGE_CONFIG);
   const [performLock, setPerformLock] =
     useState<PerformLockConfig>(SEED_PERFORM_LOCK);
   const [pillars, setPillars] = useState<string[]>(DEFAULT_PERFORMANCE_PILLARS);
@@ -134,6 +141,13 @@ export const PerformModule: React.FC<{
       (items) => {
         const foundGrade = items.find((i) => i.id === 'grade_cutoffs');
         if (foundGrade) setGradeConfig(foundGrade);
+        const foundQw = items.find((i) => i.id === 'quarterly_weightage');
+        if (foundQw) {
+          setQuarterlyWeights({
+            ...SEED_QUARTERLY_WEIGHTAGE_CONFIG,
+            ...foundQw,
+          });
+        }
         const foundLock = items.find((i) => i.id === 'perform_lock');
         if (foundLock) setPerformLock(foundLock);
         const foundPillars = items.find((i) => i.id === 'performance_pillars');
@@ -672,6 +686,81 @@ export const PerformModule: React.FC<{
       {/* TAB 1: EMPLOYEE 15-KPI SCORECARD */}
       {activeTab === 'my-scorecard' && !isIntern && (
         <div className="space-y-5">
+          {/* Annual Quarterly Weightage Breakdown (Q1 + Q2 + Q3 + Q4 = 100%) */}
+          {(() => {
+            const fyQuarters: Quarter[] = ['Q1', 'Q2', 'Q3', 'Q4'];
+            const myFyCards = scorecards.filter(
+              (sc) =>
+                !sc.isAdminDraft &&
+                sc.employeeId === currentEmployee.id &&
+                sc.fiscalYear === fiscalYear
+            );
+            const annualWeightedScore =
+              Math.round(
+                fyQuarters.reduce((sum, q) => {
+                  const card = myFyCards.find((c) => c.quarter === q);
+                  const qScore = card?.totalWeightedScore ?? 0;
+                  const qWeight = quarterlyWeights[q] ?? 25;
+                  return sum + (qScore * qWeight) / 100;
+                }, 0) * 100
+              ) / 100;
+            const annualGrade = resolveLetterGrade(
+              annualWeightedScore,
+              gradeConfig
+            );
+
+            return (
+              <div className="p-4 bg-white border border-neutral-200 rounded-xl shadow-2xs space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-extrabold text-neutral-900">
+                      {fiscalYear} Annual Weighted KPI Evaluation Breakdown
+                    </div>
+                    <div className="text-[11px] text-neutral-500">
+                      Final annual score combines Q1–Q4 using Admin-configured quarterly weightages (Total = 100%).
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Badge variant="info">
+                      Annual Score: {annualWeightedScore}%
+                    </Badge>
+                    <Badge variant="success">Grade: {annualGrade}</Badge>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  {fyQuarters.map((q) => {
+                    const card = myFyCards.find((c) => c.quarter === q);
+                    const wt = quarterlyWeights[q] ?? 25;
+                    const qScore = card?.totalWeightedScore ?? 0;
+                    const contrib =
+                      Math.round(((qScore * wt) / 100) * 100) / 100;
+                    return (
+                      <div
+                        key={q}
+                        className={`p-2.5 rounded-lg border text-xs ${
+                          q === quarter
+                            ? 'bg-sky-50 border-sky-300'
+                            : 'bg-neutral-50 border-neutral-200'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between font-bold text-neutral-900">
+                          <span>{q}</span>
+                          <span className="font-mono text-sky-700">{wt}% wt</span>
+                        </div>
+                        <div className="font-mono text-sm font-extrabold text-neutral-900 mt-1">
+                          {card ? `${qScore}%` : 'Not Released'}
+                        </div>
+                        <div className="text-[10px] text-neutral-500 font-mono">
+                          Contribution: {contrib}%
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
+
           {!myScorecard ? (
             <EmptyState
               title={`No Active Scorecard for ${fiscalYear} (${quarter})`}

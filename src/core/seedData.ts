@@ -12,6 +12,7 @@ import type {
   CompensationLockConfig,
   PerformLockConfig,
   PerformGradeConfig,
+  PerformQuarterlyWeightageConfig,
   FiscalSettings,
   DynamicFormField,
   AdditionalLeaveTypeConfig,
@@ -869,10 +870,20 @@ export const SEED_GRADE_CONFIG: PerformGradeConfig = {
   updatedAt: new Date().toISOString(),
 };
 
+export const SEED_QUARTERLY_WEIGHTAGE_CONFIG: PerformQuarterlyWeightageConfig = {
+  id: 'quarterly_weightage',
+  Q1: 25,
+  Q2: 25,
+  Q3: 25,
+  Q4: 25,
+  updatedBy: 'Corporate Super Admin',
+  updatedAt: new Date().toISOString(),
+};
+
 export const SEED_FISCAL_SETTINGS: FiscalSettings = {
   id: 'fiscal_settings',
-  fiscalYear: 'FY 2025-26',
-  quarter: 'Q3',
+  fiscalYear: 'FY 2026-27',
+  quarter: 'Q1',
   updatedAt: new Date().toISOString(),
   updatedBy: 'EMP-001',
 };
@@ -1348,6 +1359,107 @@ export async function initializeSeedData(): Promise<void> {
     }
 
     localStorage.setItem(FINALIZED_BALANCES_KEY, 'applied');
+  }
+
+  // Migrate all existing Perform module KPI records from FY 2025-26 -> FY 2026-27
+  // Preserves 100% of targets, weightages, employee assignments, actuals, scores, and comments.
+  const PERFORM_FY_MIGRATION_KEY = 'gs_perform_fy_2025_26_to_2026_27_v1';
+  if (localStorage.getItem(PERFORM_FY_MIGRATION_KEY) !== 'applied') {
+    const nowIso = new Date().toISOString();
+
+    // 1. Migrate perform_scorecards (both assigned sheets & Admin drafts)
+    const allScorecards = await FirestoreEngine.getCollection<any>('perform_scorecards');
+    for (const sc of allScorecards) {
+      if (
+        sc &&
+        (sc.fiscalYear === 'FY 2025-26' ||
+          sc.fiscalYear === '2025-26' ||
+          String(sc.id || '').includes('FY 2025-26'))
+      ) {
+        const newId = String(sc.id).replace(/FY 2025-26/g, 'FY 2026-27');
+        const migrated = {
+          ...sc,
+          id: newId,
+          fiscalYear: 'FY 2026-27',
+          updatedAt: sc.updatedAt || nowIso,
+        };
+        await FirestoreEngine.setDocument('perform_scorecards', newId, migrated);
+        if (newId !== sc.id) {
+          await FirestoreEngine.deleteDocument('perform_scorecards', sc.id);
+        }
+      }
+    }
+
+    // 2. Migrate perform_comments scorecard references
+    const allComments = await FirestoreEngine.getCollection<any>('perform_comments');
+    for (const c of allComments) {
+      if (c && String(c.scorecardId || '').includes('FY 2025-26')) {
+        await FirestoreEngine.setDocument('perform_comments', c.id, {
+          ...c,
+          scorecardId: String(c.scorecardId).replace(/FY 2025-26/g, 'FY 2026-27'),
+        });
+      }
+    }
+
+    // 3. Migrate perform_tasks, perform_training_plans, perform_meetings if tagged FY 2025-26
+    for (const col of ['perform_tasks', 'perform_training_plans', 'perform_meetings']) {
+      const docs = await FirestoreEngine.getCollection<any>(col);
+      for (const d of docs) {
+        if (d && (d.fiscalYear === 'FY 2025-26' || d.fiscalYear === '2025-26')) {
+          await FirestoreEngine.setDocument(col, d.id, {
+            ...d,
+            fiscalYear: 'FY 2026-27',
+            updatedAt: d.updatedAt || nowIso,
+          });
+        }
+      }
+    }
+
+    // 4. Update active fiscal_settings from FY 2025-26 -> FY 2026-27
+    const activeFiscal = await FirestoreEngine.getDocument<FiscalSettings>(
+      'app_settings',
+      'fiscal_settings'
+    );
+    if (!activeFiscal || activeFiscal.fiscalYear === 'FY 2025-26') {
+      await FirestoreEngine.setDocument('app_settings', 'fiscal_settings', {
+        id: 'fiscal_settings',
+        fiscalYear: 'FY 2026-27',
+        quarter: activeFiscal?.quarter || 'Q1',
+        updatedAt: nowIso,
+        updatedBy: 'EMP-001',
+      });
+    }
+    try {
+      const localFiscalRaw = localStorage.getItem('gs_active_fiscal_context_v1');
+      if (localFiscalRaw) {
+        const parsed = JSON.parse(localFiscalRaw);
+        if (parsed?.fiscalYear === 'FY 2025-26') {
+          localStorage.setItem(
+            'gs_active_fiscal_context_v1',
+            JSON.stringify({ ...parsed, fiscalYear: 'FY 2026-27' })
+          );
+        }
+      }
+    } catch {
+      // Ignore storage error
+    }
+
+    localStorage.setItem(PERFORM_FY_MIGRATION_KEY, 'applied');
+  }
+
+  // Ensure quarterly_weightage config exists in perform_config
+  const existingQuarterlyWeightage =
+    await FirestoreEngine.getDocument<PerformQuarterlyWeightageConfig>(
+      'perform_config',
+      'quarterly_weightage'
+    );
+  if (!existingQuarterlyWeightage) {
+    await FirestoreEngine.setDocument(
+      'perform_config',
+      'quarterly_weightage',
+      SEED_QUARTERLY_WEIGHTAGE_CONFIG,
+      { skipCloudPush: true }
+    );
   }
 
   // Remove any previously allocated monthly CSL credits from every employee's leave balance quota

@@ -246,8 +246,21 @@ export interface PerformScorecard {
   ceoCalibrationNotes?: string;
   kpiAssignedBy?: string; // Admin who last edited this quarter's KPI sheet
   kpiAssignedAt?: string;
+  kpiReleased?: boolean; // True when Admin individually released this quarter's KPIs
+  kpiReleasedBy?: string;
+  kpiReleasedAt?: string;
   isAdminDraft?: boolean; // True when saved by Admin as an unassigned draft
   updatedAt?: string;
+}
+
+export interface PerformQuarterlyWeightageConfig {
+  id: string; // 'quarterly_weightage'
+  Q1: number;
+  Q2: number;
+  Q3: number;
+  Q4: number;
+  updatedBy: string;
+  updatedAt: string;
 }
 
 export interface PerformGradeConfig {

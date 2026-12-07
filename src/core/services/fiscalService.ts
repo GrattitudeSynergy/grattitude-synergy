@@ -29,7 +29,7 @@ export const FiscalService = {
     } catch {
       // ignore
     }
-    return { fiscalYear: 'FY 2025-26', quarter: 'Q3' };
+    return { fiscalYear: 'FY 2026-27', quarter: 'Q1' };
   },
 
   async updateFiscalContext(

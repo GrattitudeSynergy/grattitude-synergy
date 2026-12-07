@@ -8,6 +8,8 @@ import {
   Users,
   CheckCircle2,
   AlertTriangle,
+  Send,
+  Percent,
 } from 'lucide-react';
 import {
   Card,
@@ -25,7 +27,10 @@ import {
   AVAILABLE_FISCAL_YEARS,
   AVAILABLE_QUARTERS,
 } from '../../core/services/fiscalService';
-import { SEED_GRADE_CONFIG } from '../../core/seedData';
+import {
+  SEED_GRADE_CONFIG,
+  SEED_QUARTERLY_WEIGHTAGE_CONFIG,
+} from '../../core/seedData';
 import {
   TARGET_VALUE_TYPES,
   resolveTargetValueType,
@@ -42,6 +47,7 @@ import type {
   PerformScorecard,
   PerformScorecardItem,
   PerformGradeConfig,
+  PerformQuarterlyWeightageConfig,
 } from '../../core/types';
 
 // ============================================================================
@@ -96,6 +102,10 @@ export const KpiAssignmentPanel: React.FC<{
   const [scorecards, setScorecards] = useState<PerformScorecard[]>([]);
   const [gradeConfig, setGradeConfig] =
     useState<PerformGradeConfig>(SEED_GRADE_CONFIG);
+  const [quarterlyWeights, setQuarterlyWeights] =
+    useState<PerformQuarterlyWeightageConfig>(SEED_QUARTERLY_WEIGHTAGE_CONFIG);
+  const [savingWeights, setSavingWeights] = useState(false);
+  const [releasingQuarter, setReleasingQuarter] = useState<Quarter | null>(null);
 
   const [selectedEmpId, setSelectedEmpId] = useState<string>('');
   const [fiscalYear, setFiscalYear] = useState<string>(defaultFiscalYear);
@@ -126,6 +136,13 @@ export const KpiAssignmentPanel: React.FC<{
       (items) => {
         const g = items.find((i) => i.id === 'grade_cutoffs');
         if (g) setGradeConfig(g);
+        const qw = items.find((i) => i.id === 'quarterly_weightage');
+        if (qw) {
+          setQuarterlyWeights({
+            ...SEED_QUARTERLY_WEIGHTAGE_CONFIG,
+            ...qw,
+          });
+        }
       }
     );
     return () => {
@@ -549,6 +566,9 @@ export const KpiAssignmentPanel: React.FC<{
       await FirestoreEngine.setDocument('perform_scorecards', sheet.id, {
         ...sheet,
         isAdminDraft: false,
+        kpiReleased: true,
+        kpiReleasedBy: sheet.kpiReleasedBy || currentAdmin.name,
+        kpiReleasedAt: sheet.kpiReleasedAt || nowIso,
       });
 
       // If an unassigned Admin draft existed for this quarter, remove it now that the sheet is assigned
@@ -694,6 +714,178 @@ export const KpiAssignmentPanel: React.FC<{
     }
   };
 
+  const quarterlyWeightTotal =
+    Math.round(
+      ((Number(quarterlyWeights.Q1) || 0) +
+        (Number(quarterlyWeights.Q2) || 0) +
+        (Number(quarterlyWeights.Q3) || 0) +
+        (Number(quarterlyWeights.Q4) || 0)) *
+        100
+    ) / 100;
+  const isQuarterlyWeightValid = quarterlyWeightTotal === 100;
+
+  const handleSaveQuarterlyWeights = async () => {
+    if (!isQuarterlyWeightValid) {
+      showToast(
+        'error',
+        'Annual Weightage Must Equal 100%',
+        `Q1 + Q2 + Q3 + Q4 currently sums to ${quarterlyWeightTotal}%. Adjust the quarterly percentages to total exactly 100%.`
+      );
+      return;
+    }
+    setSavingWeights(true);
+    try {
+      const payload: PerformQuarterlyWeightageConfig = {
+        id: 'quarterly_weightage',
+        Q1: Number(quarterlyWeights.Q1) || 0,
+        Q2: Number(quarterlyWeights.Q2) || 0,
+        Q3: Number(quarterlyWeights.Q3) || 0,
+        Q4: Number(quarterlyWeights.Q4) || 0,
+        updatedBy: currentAdmin.name,
+        updatedAt: new Date().toISOString(),
+      };
+      await FirestoreEngine.setDocument(
+        'perform_config',
+        'quarterly_weightage',
+        payload
+      );
+      await AuditService.log({
+        action: 'QUARTERLY_WEIGHTAGE_UPDATED',
+        actor: currentAdmin,
+        targetId: 'quarterly_weightage',
+        targetType: 'PerformQuarterlyWeightageConfig',
+        details: `Admin updated annual quarterly KPI evaluation weightage: Q1=${payload.Q1}%, Q2=${payload.Q2}%, Q3=${payload.Q3}%, Q4=${payload.Q4}% (Total=100%).`,
+      });
+      showToast(
+        'success',
+        'Quarterly Weightage Saved',
+        `Saved annual evaluation weightage: Q1 ${payload.Q1}% • Q2 ${payload.Q2}% • Q3 ${payload.Q3}% • Q4 ${payload.Q4}% (Total 100%).`
+      );
+    } catch (err: any) {
+      showToast(
+        'error',
+        'Failed to Save Weightage',
+        err?.message || 'Could not save quarterly weightage.'
+      );
+    } finally {
+      setSavingWeights(false);
+    }
+  };
+
+  /**
+   * Individually releases KPIs for a single quarter (Q1, Q2, Q3, or Q4) for the
+   * selected employee without affecting any other quarter.
+   */
+  const handleReleaseQuarterKpi = async (targetQ: Quarter) => {
+    if (!selectedEmp) return;
+
+    // If releasing the currently active quarter, validate & release using handleSave()
+    if (targetQ === quarter) {
+      if (!draftItems) return;
+      await handleSave();
+      return;
+    }
+
+    // Releasing another quarter that has a saved Admin draft
+    const draftDoc = scorecards.find(
+      (sc) => sc.id === draftSheetIdFor(selectedEmp.id, fiscalYear, targetQ)
+    );
+    const alreadyReleased = scorecards.find(
+      (sc) =>
+        !sc.isAdminDraft &&
+        sc.id === sheetIdFor(selectedEmp.id, fiscalYear, targetQ)
+    );
+    if (alreadyReleased) {
+      showToast(
+        'info',
+        `${targetQ} Already Released`,
+        `${selectedEmp.name}'s ${fiscalYear} ${targetQ} KPIs are already released.`
+      );
+      return;
+    }
+    if (!draftDoc) {
+      showToast(
+        'warning',
+        `Select ${targetQ} First`,
+        `No saved draft found for ${targetQ}. Switch to the ${targetQ} tab to review and release its KPIs.`
+      );
+      return;
+    }
+
+    const qWeightSum =
+      Math.round(
+        (draftDoc.items || []).reduce(
+          (s, i) => s + (Number.isFinite(i.weightage) ? i.weightage : 0),
+          0
+        ) * 100
+      ) / 100;
+    if (qWeightSum !== 100) {
+      showToast(
+        'error',
+        `${targetQ} Total Weightage Must Equal 100%`,
+        `${targetQ} draft KPIs currently sum to ${qWeightSum}%. Switch to ${targetQ} and adjust to 100% before releasing.`
+      );
+      return;
+    }
+
+    setReleasingQuarter(targetQ);
+    try {
+      const nowIso = new Date().toISOString();
+      const targetSheetId = sheetIdFor(selectedEmp.id, fiscalYear, targetQ);
+      const releasedSheet: PerformScorecard = {
+        ...draftDoc,
+        id: targetSheetId,
+        fiscalYear,
+        quarter: targetQ,
+        isAdminDraft: false,
+        kpiReleased: true,
+        kpiReleasedBy: currentAdmin.name,
+        kpiReleasedAt: nowIso,
+        kpiAssignedBy: currentAdmin.name,
+        kpiAssignedAt: nowIso,
+        updatedAt: nowIso,
+      };
+      await FirestoreEngine.setDocument(
+        'perform_scorecards',
+        targetSheetId,
+        releasedSheet
+      );
+      await FirestoreEngine.deleteDocument('perform_scorecards', draftDoc.id);
+
+      await AuditService.log({
+        action: 'KPI_QUARTER_RELEASED',
+        actor: currentAdmin,
+        targetId: targetSheetId,
+        targetType: 'PerformScorecard',
+        details: `Admin individually released ${fiscalYear} ${targetQ} KPIs (${releasedSheet.items.length} KPIs) for ${selectedEmp.name} (${selectedEmp.ecode}).`,
+      });
+
+      if (selectedEmp.id !== currentAdmin.id) {
+        await NotificationService.create({
+          recipientId: selectedEmp.id,
+          title: `${targetQ} KPIs Released — ${fiscalYear}`,
+          message: `${currentAdmin.name} has released your ${fiscalYear} ${targetQ} KPIs. You can now view them in Perform.`,
+          route: '/perform',
+          actorName: currentAdmin.name,
+        });
+      }
+
+      showToast(
+        'success',
+        `${targetQ} KPIs Released`,
+        `Released ${fiscalYear} ${targetQ} KPIs individually for ${selectedEmp.name}. Other quarters remain unchanged.`
+      );
+    } catch (err: any) {
+      showToast(
+        'error',
+        `Failed to Release ${targetQ} KPIs`,
+        err?.message || 'Could not release quarter KPIs.'
+      );
+    } finally {
+      setReleasingQuarter(null);
+    }
+  };
+
   if (!isAdmin) {
     return (
       <Card title="KPI Assignment — Access Restricted">
@@ -707,6 +899,69 @@ export const KpiAssignmentPanel: React.FC<{
 
   return (
     <div className="space-y-5">
+      {/* 1. Quarterly Weightage Configuration (Q1 + Q2 + Q3 + Q4 = 100%) */}
+      <Card
+        title={
+          <div className="flex items-center gap-2">
+            <Percent className="w-4 h-4 text-sky-600" />
+            <span>Annual Quarterly Evaluation Weightage (Total = 100%)</span>
+            <Badge variant={isQuarterlyWeightValid ? 'success' : 'danger'}>
+              Total: {quarterlyWeightTotal}%
+            </Badge>
+          </div>
+        }
+        subtitle="Set the percentage weightage of Q1, Q2, Q3, and Q4 toward the final annual KPI evaluation (e.g., Q1: 10%, Q2: 25%, Q3: 30%, Q4: 35%). Total must equal 100%."
+        action={
+          <Button
+            size="sm"
+            variant="primary"
+            icon={<Save className="w-3.5 h-3.5" />}
+            disabled={!isQuarterlyWeightValid || savingWeights}
+            onClick={handleSaveQuarterlyWeights}
+          >
+            {savingWeights ? 'Saving...' : 'Save Quarterly Weightage'}
+          </Button>
+        }
+      >
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          {AVAILABLE_QUARTERS.map((q) => (
+            <div
+              key={q}
+              className="p-3 bg-neutral-50 border border-neutral-200 rounded-xl"
+            >
+              <label className="block text-xs font-extrabold text-neutral-800 mb-1">
+                {q} Weightage (%)
+              </label>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  step={1}
+                  value={quarterlyWeights[q]}
+                  onChange={(e) =>
+                    setQuarterlyWeights((prev) => ({
+                      ...prev,
+                      [q]: Math.max(0, Math.min(100, Number(e.target.value) || 0)),
+                    }))
+                  }
+                  className="w-full px-2.5 py-1.5 text-sm font-mono font-bold border border-neutral-300 rounded-lg bg-white"
+                />
+                <span className="text-xs font-bold text-neutral-500">%</span>
+              </div>
+            </div>
+          ))}
+        </div>
+        {!isQuarterlyWeightValid && (
+          <div className="mt-3 p-2.5 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-800 font-semibold flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>
+              Quarterly weightages currently total {quarterlyWeightTotal}%. Please adjust so Q1 + Q2 + Q3 + Q4 equals exactly 100%.
+            </span>
+          </div>
+        )}
+      </Card>
+
       <Card
         title={
           <div className="flex items-center gap-2">
@@ -760,55 +1015,125 @@ export const KpiAssignmentPanel: React.FC<{
         </div>
 
         {selectedEmp && (
-          <div className="mt-4 flex flex-wrap items-center gap-2">
-            <span className="text-xs font-bold text-neutral-600 mr-1">
-              Quarterly KPI Sheet:
-            </span>
-            {AVAILABLE_QUARTERS.map((q) => {
-              const isAssigned = scorecards.some(
-                (sc) =>
-                  !sc.isAdminDraft &&
-                  sc.id === sheetIdFor(selectedEmp.id, fiscalYear, q)
-              );
-              const isDraft =
-                !isAssigned &&
-                scorecards.some(
-                  (sc) => sc.id === draftSheetIdFor(selectedEmp.id, fiscalYear, q)
+          <div className="mt-4 space-y-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-bold text-neutral-600 mr-1">
+                Quarterly KPI Sheet:
+              </span>
+              {AVAILABLE_QUARTERS.map((q) => {
+                const isAssigned = scorecards.some(
+                  (sc) =>
+                    !sc.isAdminDraft &&
+                    sc.id === sheetIdFor(selectedEmp.id, fiscalYear, q)
                 );
-              return (
-                <button
-                  key={q}
-                  type="button"
-                  onClick={() => guardedChange(() => setQuarter(q))}
-                  className={`px-4 py-1.5 text-xs font-bold rounded-lg border cursor-pointer inline-flex items-center gap-1.5 ${
-                    quarter === q
-                      ? 'bg-neutral-900 text-white border-neutral-900'
-                      : 'bg-white text-neutral-700 border-neutral-200 hover:bg-neutral-100'
-                  }`}
-                  title={
-                    isAssigned
-                      ? 'Assigned & saved'
-                      : isDraft
-                      ? 'Saved as draft (not assigned)'
-                      : 'Not yet assigned (template prefill)'
-                  }
-                >
-                  {q}
-                  <span
-                    className={`w-1.5 h-1.5 rounded-full ${
-                      isAssigned
-                        ? 'bg-emerald-500'
-                        : isDraft
-                        ? 'bg-amber-500'
-                        : 'bg-neutral-300'
+                const isDraft =
+                  !isAssigned &&
+                  scorecards.some(
+                    (sc) => sc.id === draftSheetIdFor(selectedEmp.id, fiscalYear, q)
+                  );
+                return (
+                  <button
+                    key={q}
+                    type="button"
+                    onClick={() => guardedChange(() => setQuarter(q))}
+                    className={`px-4 py-1.5 text-xs font-bold rounded-lg border cursor-pointer inline-flex items-center gap-1.5 ${
+                      quarter === q
+                        ? 'bg-neutral-900 text-white border-neutral-900'
+                        : 'bg-white text-neutral-700 border-neutral-200 hover:bg-neutral-100'
                     }`}
-                  />
-                </button>
-              );
-            })}
-            <span className="text-[11px] text-neutral-500 ml-1">
-              Green = assigned • Amber = draft (not assigned)
-            </span>
+                    title={
+                      isAssigned
+                        ? 'Released to employee'
+                        : isDraft
+                        ? 'Saved as draft (not released yet)'
+                        : 'Not yet released (template prefill)'
+                    }
+                  >
+                    {q} ({quarterlyWeights[q]}%)
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        isAssigned
+                          ? 'bg-emerald-500'
+                          : isDraft
+                          ? 'bg-amber-500'
+                          : 'bg-neutral-300'
+                      }`}
+                    />
+                  </button>
+                );
+              })}
+              <span className="text-[11px] text-neutral-500 ml-1">
+                Green = released • Amber = draft (not released)
+              </span>
+            </div>
+
+            {/* Individual Quarter KPI Release Controls (Release Q1, Q2, Q3, Q4 separately) */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-2 border-t border-neutral-200">
+              {AVAILABLE_QUARTERS.map((q) => {
+                const releasedDoc = scorecards.find(
+                  (sc) =>
+                    !sc.isAdminDraft &&
+                    sc.id === sheetIdFor(selectedEmp.id, fiscalYear, q)
+                );
+                const draftDoc =
+                  !releasedDoc &&
+                  scorecards.find(
+                    (sc) => sc.id === draftSheetIdFor(selectedEmp.id, fiscalYear, q)
+                  );
+                const isCurrentQ = quarter === q;
+                return (
+                  <div
+                    key={`release_${q}`}
+                    className={`p-3 rounded-xl border flex flex-col justify-between gap-2 ${
+                      releasedDoc
+                        ? 'bg-emerald-50/70 border-emerald-200'
+                        : draftDoc
+                        ? 'bg-amber-50/70 border-amber-200'
+                        : 'bg-neutral-50 border-neutral-200'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-xs font-extrabold text-neutral-900">
+                        {q} • {quarterlyWeights[q]}%
+                      </span>
+                      {releasedDoc ? (
+                        <Badge variant="success">
+                          <CheckCircle2 className="w-3 h-3" /> Released
+                        </Badge>
+                      ) : draftDoc ? (
+                        <Badge variant="warning">Draft</Badge>
+                      ) : (
+                        <Badge variant="neutral">Not Released</Badge>
+                      )}
+                    </div>
+                    <Button
+                      size="xs"
+                      variant={releasedDoc ? 'outline' : 'primary'}
+                      icon={
+                        releasedDoc ? (
+                          <CheckCircle2 className="w-3 h-3" />
+                        ) : (
+                          <Send className="w-3 h-3" />
+                        )
+                      }
+                      disabled={
+                        Boolean(releasedDoc) ||
+                        saving ||
+                        releasingQuarter === q ||
+                        (isCurrentQ && !isWeightValid)
+                      }
+                      onClick={() => handleReleaseQuarterKpi(q)}
+                    >
+                      {releasedDoc
+                        ? `${q} KPI Released`
+                        : releasingQuarter === q
+                        ? `Releasing ${q}...`
+                        : `Release ${q} KPI`}
+                    </Button>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         )}
       </Card>
@@ -893,8 +1218,8 @@ export const KpiAssignmentPanel: React.FC<{
                 {saving
                   ? 'Saving...'
                   : existingSheet
-                  ? 'Save KPI Sheet'
-                  : 'Assign & Save KPI Sheet'}
+                  ? `Save ${quarter} KPI Sheet`
+                  : `Release ${quarter} KPI`}
               </Button>
             </div>
           }
