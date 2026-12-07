@@ -814,7 +814,30 @@ function reconcileEmployeesAndAuth(
 
 let centralSyncInitialized = false;
 let cloudEventLogPullPromise: Promise<void> = Promise.resolve();
-const processedCloudMessageIds = new Set<string>();
+const PROCESSED_CLOUD_IDS_KEY = 'gs_cloud_processed_ids_v1';
+
+function loadProcessedCloudIds(): Set<string> {
+  try {
+    const raw = localStorage.getItem(PROCESSED_CLOUD_IDS_KEY);
+    if (!raw) return new Set<string>();
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? new Set<string>(arr) : new Set<string>();
+  } catch {
+    return new Set<string>();
+  }
+}
+
+function saveProcessedCloudIds(ids: Set<string>): void {
+  try {
+    const arr = Array.from(ids);
+    const trimmed = arr.length > 500 ? arr.slice(arr.length - 500) : arr;
+    localStorage.setItem(PROCESSED_CLOUD_IDS_KEY, JSON.stringify(trimmed));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+const processedCloudMessageIds = loadProcessedCloudIds();
 
 async function broadcastCloudRealtimePacket(packet: Record<string, any>): Promise<void> {
   try {
@@ -931,14 +954,20 @@ function mergeExitRecord(existing: any, incoming: any): any {
   };
 }
 
-async function resolveCloudOuterMessage(outer: any): Promise<any | null> {
-  if (!outer || outer.event !== 'message') return null;
+async function resolveCloudOuterMessageDetailed(outer: any): Promise<{
+  data: any | null;
+  rateLimited?: boolean;
+  permanentFailure?: boolean;
+}> {
+  if (!outer || outer.event !== 'message') {
+    return { data: null, permanentFailure: true };
+  }
 
   if (typeof outer.message === 'string' && outer.message.trim()) {
     try {
       const parsed = JSON.parse(outer.message);
       if (parsed && typeof parsed === 'object') {
-        return parsed;
+        return { data: parsed };
       }
     } catch {
       // ntfy.sh turns payloads > 4096 bytes into file attachments and sets
@@ -949,19 +978,31 @@ async function resolveCloudOuterMessage(outer: any): Promise<any | null> {
   if (outer.attachment?.url) {
     try {
       const attRes = await fetch(outer.attachment.url, { method: 'GET', cache: 'no-store' });
+      if (attRes.status === 429) {
+        return { data: null, rateLimited: true };
+      }
+      if (attRes.status === 404 || attRes.status === 410) {
+        return { data: null, permanentFailure: true };
+      }
       if (attRes.ok) {
         const text = await attRes.text();
         const parsed = JSON.parse(text);
         if (parsed && typeof parsed === 'object') {
-          return parsed;
+          return { data: parsed };
         }
       }
     } catch {
-      // Ignore unreachable attachment
+      // Transient network error: do not mark as permanently processed
+      return { data: null };
     }
   }
 
-  return null;
+  return { data: null, permanentFailure: !outer.attachment?.url };
+}
+
+async function resolveCloudOuterMessage(outer: any): Promise<any | null> {
+  const res = await resolveCloudOuterMessageDetailed(outer);
+  return res.data;
 }
 
 function applyIncomingPacketToLocal(payload: any): void {
@@ -1058,26 +1099,88 @@ async function pullCloudEventLog(): Promise<void> {
       if (!text.trim()) return;
 
       const lines = text.split('\n');
+      const inlineMessages: any[] = [];
+      const attachmentMessages: any[] = [];
+
       for (const line of lines) {
         const trimmed = line.trim();
         if (!trimmed) continue;
         try {
           const outer = JSON.parse(trimmed);
-          if (outer?.id && processedCloudMessageIds.has(outer.id)) {
+          if (!outer || outer.event !== 'message') continue;
+          if (outer.id && processedCloudMessageIds.has(outer.id)) {
             continue;
           }
-          if (outer?.event === 'message' && (outer?.message || outer?.attachment?.url)) {
-            const inner = await resolveCloudOuterMessage(outer);
-            if (inner) {
-              applyIncomingPacketToLocal(inner);
-            }
-            if (outer.id) {
-              processedCloudMessageIds.add(outer.id);
-            }
+          if (outer.attachment?.url) {
+            attachmentMessages.push(outer);
+          } else if (outer.message) {
+            inlineMessages.push(outer);
           }
         } catch {
           // Ignore non-JSON lines
         }
+      }
+
+      let processedIdsChanged = false;
+
+      // Pass 1: Apply all inline messages immediately (0 extra network requests)
+      for (const outer of inlineMessages) {
+        try {
+          const parsed = JSON.parse(outer.message);
+          if (parsed && typeof parsed === 'object') {
+            applyIncomingPacketToLocal(parsed);
+          }
+        } catch {
+          // Ignore malformed inline message
+        }
+        if (outer.id) {
+          processedCloudMessageIds.add(outer.id);
+          processedIdsChanged = true;
+        }
+      }
+
+      // Pass 2: Fetch unprocessed attachments NEWEST-FIRST so freshly uploaded documents
+      // (such as Leave Calculation Summary PDFs) are always fetched before older history
+      // and never lost to ntfy.sh's per-IP attachment rate limit.
+      if (attachmentMessages.length > 0) {
+        const newestFirst = [...attachmentMessages].reverse().slice(0, 20);
+        const fetchedAttachments: Array<{ time: number; id?: string; data: any }> = [];
+
+        for (let i = 0; i < newestFirst.length; i++) {
+          const outer = newestFirst[i];
+          if (i > 0) {
+            await new Promise((resolve) => setTimeout(resolve, 140));
+          }
+          const result = await resolveCloudOuterMessageDetailed(outer);
+          if (result.rateLimited) {
+            // Stop immediately without marking as processed so next poll retries cleanly
+            break;
+          }
+          if (result.data) {
+            fetchedAttachments.push({
+              time: Number(outer.time) || 0,
+              id: outer.id,
+              data: result.data,
+            });
+          } else if (result.permanentFailure && outer.id) {
+            processedCloudMessageIds.add(outer.id);
+            processedIdsChanged = true;
+          }
+        }
+
+        // Apply fetched attachments in chronological order so newer mutations win
+        fetchedAttachments.sort((a, b) => a.time - b.time);
+        for (const item of fetchedAttachments) {
+          applyIncomingPacketToLocal(item.data);
+          if (item.id) {
+            processedCloudMessageIds.add(item.id);
+            processedIdsChanged = true;
+          }
+        }
+      }
+
+      if (processedIdsChanged) {
+        saveProcessedCloudIds(processedCloudMessageIds);
       }
     } catch {
       // Offline fallback: continues using local persistent cache
@@ -1239,9 +1342,10 @@ export async function synchronizeWithCentralDatabase(): Promise<void> {
                 const inner = await resolveCloudOuterMessage(outer);
                 if (inner) {
                   applyIncomingPacketToLocal(inner);
-                }
-                if (outer.id) {
-                  processedCloudMessageIds.add(outer.id);
+                  if (outer.id) {
+                    processedCloudMessageIds.add(outer.id);
+                    saveProcessedCloudIds(processedCloudMessageIds);
+                  }
                 }
               }
             } catch {
@@ -1390,7 +1494,8 @@ export const FirestoreEngine = {
       collectionName === 'showup_exit_requests' ||
       collectionName === 'showup_salary_slips' ||
       collectionName === 'showup_leave_balances' ||
-      collectionName === 'showup_opening_leave_balances'
+      collectionName === 'showup_opening_leave_balances' ||
+      collectionName === 'showup_documents'
     ) {
       void pullCloudEventLog();
     }
