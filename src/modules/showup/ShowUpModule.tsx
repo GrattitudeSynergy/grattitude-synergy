@@ -841,13 +841,18 @@ export const ShowUpModule: React.FC<{
     ? approvalQueueRegularizations.filter((r) => isPendingStatus(r.status)).length
     : myOwnRegularizations.filter((r) => isPendingStatus(r.status)).length;
 
-  const visibleDocumentsCount = documents.filter(
-    (d) =>
-      isAdmin ||
-      d.employeeId === 'ALL_EMPLOYEES' ||
-      PermissionsService.normalizeEmpId(d.employeeId) ===
-        PermissionsService.normalizeEmpId(currentEmployee.id)
-  ).length;
+  const visibleDocumentsCount = documents.filter((d) => {
+    if (isAdmin) return true;
+    if (d.employeeId === 'ALL_EMPLOYEES') return true;
+    if (
+      d.category === 'Leave Calculation Summary' &&
+      (!d.employeeId || d.employeeId === 'EMP-001')
+    ) {
+      return true;
+    }
+    const docEmpNorm = PermissionsService.normalizeEmpId(d.employeeId);
+    return docEmpNorm === currentNormId || docEmpNorm === currentNormEcode;
+  }).length;
 
   const tabs = isAccountsProfile
     ? [

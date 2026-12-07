@@ -186,7 +186,36 @@ export const MyProfilePage: React.FC<{
     );
   };
 
-  const empDocuments = documents.filter((d) => d.employeeId === targetEmployee.id);
+  const targetNormId = PermissionsService.normalizeEmpId(targetEmployee.id);
+  const targetNormEcode = PermissionsService.normalizeEmpId(targetEmployee.ecode);
+  const empDocuments = documents.filter((d) => {
+    if (d.employeeId === 'ALL_EMPLOYEES') return true;
+    if (
+      d.category === 'Leave Calculation Summary' &&
+      (!d.employeeId || d.employeeId === 'EMP-001')
+    ) {
+      return true;
+    }
+    const docNorm = PermissionsService.normalizeEmpId(d.employeeId);
+    return docNorm === targetNormId || (targetNormEcode !== '' && docNorm === targetNormEcode);
+  });
+
+  const handleDownloadProfileDoc = (d: ShowupDocument) => {
+    if (!d.fileDataUrl) {
+      showToast(
+        'warning',
+        'File Preview Unavailable',
+        'This document does not have an attached file available for download.'
+      );
+      return;
+    }
+    const a = document.createElement('a');
+    a.href = d.fileDataUrl;
+    a.download = d.fileName || `${d.title}.pdf`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  };
   const managerRecord = PermissionsService.getReportingManager(
     targetEmployee,
     allEmployees
@@ -719,6 +748,7 @@ export const MyProfilePage: React.FC<{
                   'File Name',
                   'Uploaded At',
                   'Verification Status',
+                  'Access',
                 ]}
               >
                 {empDocuments.map((doc) => (
@@ -727,7 +757,15 @@ export const MyProfilePage: React.FC<{
                       {doc.title}
                     </td>
                     <td className="px-4 py-3">
-                      <Badge variant="info">{doc.category}</Badge>
+                      <Badge
+                        variant={
+                          doc.category === 'Leave Calculation Summary'
+                            ? 'success'
+                            : 'info'
+                        }
+                      >
+                        {doc.category}
+                      </Badge>
                     </td>
                     <td className="px-4 py-3 text-xs font-mono text-neutral-600">
                       {doc.fileName} ({doc.fileSizeKb} KB)
@@ -747,6 +785,17 @@ export const MyProfilePage: React.FC<{
                       >
                         {doc.status}
                       </Badge>
+                    </td>
+                    <td className="px-4 py-3">
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        onClick={() => handleDownloadProfileDoc(doc)}
+                        disabled={!doc.fileDataUrl}
+                      >
+                        Download
+                      </Button>
                     </td>
                   </tr>
                 ))}

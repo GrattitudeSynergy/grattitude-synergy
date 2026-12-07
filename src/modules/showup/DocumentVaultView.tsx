@@ -8,6 +8,8 @@ import {
   FolderOpen,
   Download,
   FileSpreadsheet,
+  Trash2,
+  RefreshCw,
 } from 'lucide-react';
 import {
   Card,
@@ -67,16 +69,27 @@ export const DocumentVaultView: React.FC<{
   );
   const [uploadOpen, setUploadOpen] = useState(false);
 
+  const isAdmin = PermissionsService.isAdmin(currentEmployee);
+  const currentNormId = PermissionsService.normalizeEmpId(currentEmployee.id);
+  const currentNormEcode = PermissionsService.normalizeEmpId(
+    currentEmployee.ecode
+  );
+
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState<DocumentCategory>(
     'Education Certificates'
   );
   const [targetEmployeeId, setTargetEmployeeId] = useState<string>(
-    currentEmployee.id
+    isAdmin ? 'ALL_EMPLOYEES' : currentEmployee.id
   );
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [fileError, setFileError] = useState('');
   const [uploading, setUploading] = useState(false);
+  const [replacingDoc, setReplacingDoc] = useState<ShowupDocument | null>(null);
+  const [deleteTargetDoc, setDeleteTargetDoc] = useState<ShowupDocument | null>(
+    null
+  );
+  const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
     if (initialCategoryFilter) {
@@ -84,15 +97,35 @@ export const DocumentVaultView: React.FC<{
     }
   }, [initialCategoryFilter]);
 
-  const isAdmin = PermissionsService.isAdmin(currentEmployee);
-  const currentNormId = PermissionsService.normalizeEmpId(currentEmployee.id);
-  const currentNormEcode = PermissionsService.normalizeEmpId(
-    currentEmployee.ecode
-  );
+  // Retroactively repair any Leave Calculation Summary documents previously uploaded
+  // under Admin's own ID ('EMP-001') so they are visible and synced to ALL_EMPLOYEES.
+  useEffect(() => {
+    if (!isAdmin || documents.length === 0) return;
+    const misplaced = documents.filter(
+      (d) =>
+        d.category === 'Leave Calculation Summary' &&
+        (!d.employeeId || d.employeeId === 'EMP-001')
+    );
+    if (misplaced.length === 0) return;
+    misplaced.forEach((docItem) => {
+      void FirestoreEngine.setDocument('showup_documents', docItem.id, {
+        ...docItem,
+        employeeId: 'ALL_EMPLOYEES',
+        employeeName: 'All Employees',
+        status: 'Verified',
+      });
+    });
+  }, [isAdmin, documents]);
 
   const canEmployeeViewDoc = (d: ShowupDocument): boolean => {
     if (isAdmin) return true;
     if (d.employeeId === 'ALL_EMPLOYEES') return true;
+    if (
+      d.category === 'Leave Calculation Summary' &&
+      (!d.employeeId || d.employeeId === 'EMP-001')
+    ) {
+      return true;
+    }
     const docEmpNorm = PermissionsService.normalizeEmpId(d.employeeId);
     return docEmpNorm === currentNormId || docEmpNorm === currentNormEcode;
   };
@@ -134,9 +167,24 @@ export const DocumentVaultView: React.FC<{
   };
 
   const openLeaveSummaryUpload = () => {
+    setReplacingDoc(null);
     setCategory('Leave Calculation Summary');
     setTitle('Finalized Leave Calculation Summary (FY 2026-27)');
     setTargetEmployeeId('ALL_EMPLOYEES');
+    setSelectedFile(null);
+    setFileError('');
+    setUploadOpen(true);
+  };
+
+  const openReplaceDocument = (docItem: ShowupDocument) => {
+    setReplacingDoc(docItem);
+    setCategory(docItem.category);
+    setTitle(docItem.title);
+    setTargetEmployeeId(
+      !docItem.employeeId || docItem.employeeId === 'EMP-001'
+        ? 'ALL_EMPLOYEES'
+        : docItem.employeeId
+    );
     setSelectedFile(null);
     setFileError('');
     setUploadOpen(true);
@@ -156,7 +204,11 @@ export const DocumentVaultView: React.FC<{
       let ownerId = currentEmployee.id;
       let ownerName = currentEmployee.name;
       if (isAdmin) {
-        if (targetEmployeeId === 'ALL_EMPLOYEES') {
+        if (
+          !targetEmployeeId ||
+          targetEmployeeId === 'ALL_EMPLOYEES' ||
+          targetEmployeeId === 'EMP-001'
+        ) {
           ownerId = 'ALL_EMPLOYEES';
           ownerName = 'All Employees';
         } else {
@@ -187,21 +239,29 @@ export const DocumentVaultView: React.FC<{
       };
 
       await FirestoreEngine.setDocument('showup_documents', newDoc.id, newDoc);
+      if (replacingDoc) {
+        await FirestoreEngine.deleteDocument('showup_documents', replacingDoc.id);
+      }
       await AuditService.log({
-        action: 'DOCUMENT_UPLOADED',
+        action: replacingDoc ? 'DOCUMENT_REPLACED' : 'DOCUMENT_UPLOADED',
         actor: currentEmployee,
         targetId: newDoc.id,
         targetType: 'ShowupDocument',
-        details: `Uploaded "${newDoc.title}" (${newDoc.category}) for ${ownerName} — ${newDoc.fileName}.`,
+        details: replacingDoc
+          ? `Replaced "${replacingDoc.title}" (${replacingDoc.fileName}) with "${newDoc.title}" (${newDoc.fileName}) for ${ownerName}.`
+          : `Uploaded "${newDoc.title}" (${newDoc.category}) for ${ownerName} — ${newDoc.fileName}.`,
       });
 
       showToast(
         'success',
-        'Document Uploaded to Employee Documents',
+        replacingDoc
+          ? 'Document Replaced & Synced'
+          : 'Document Uploaded to Employee Documents',
         `"${newDoc.title}" is now available in Employee Documents for ${ownerName}.`
       );
       setTitle('');
       setSelectedFile(null);
+      setReplacingDoc(null);
       setUploadOpen(false);
     } catch (err: any) {
       setFileError(err?.message || 'Failed to upload file.');
@@ -252,6 +312,43 @@ export const DocumentVaultView: React.FC<{
       `Document ${status}`,
       `"${docItem.title}" marked as ${status}.`
     );
+  };
+
+  const handleConfirmDeleteDocument = async (reuploadAfter = false) => {
+    if (!deleteTargetDoc) return;
+    const target = deleteTargetDoc;
+    setDeleting(true);
+    try {
+      await FirestoreEngine.deleteDocument('showup_documents', target.id);
+      await AuditService.log({
+        action: 'DOCUMENT_DELETED',
+        actor: currentEmployee,
+        targetId: target.id,
+        targetType: 'ShowupDocument',
+        details: `Admin deleted document "${target.title}" (${target.category}, ${target.fileName}) assigned to ${target.employeeName}.`,
+      });
+      showToast(
+        'success',
+        'Document Deleted',
+        `"${target.title}" has been removed from Employee Documents.`
+      );
+      setDeleteTargetDoc(null);
+      if (reuploadAfter) {
+        setReplacingDoc(null);
+        setCategory(target.category);
+        setTitle(target.title);
+        setTargetEmployeeId(
+          !target.employeeId || target.employeeId === 'EMP-001'
+            ? 'ALL_EMPLOYEES'
+            : target.employeeId
+        );
+        setSelectedFile(null);
+        setFileError('');
+        setUploadOpen(true);
+      }
+    } finally {
+      setDeleting(false);
+    }
   };
 
   return (
@@ -309,9 +406,10 @@ export const DocumentVaultView: React.FC<{
               size="sm"
               icon={<Upload className="w-4 h-4" />}
               onClick={() => {
+                setReplacingDoc(null);
                 setCategory('Education Certificates');
                 setTitle('');
-                setTargetEmployeeId(currentEmployee.id);
+                setTargetEmployeeId(isAdmin ? 'ALL_EMPLOYEES' : currentEmployee.id);
                 setSelectedFile(null);
                 setFileError('');
                 setUploadOpen(true);
@@ -371,7 +469,9 @@ export const DocumentVaultView: React.FC<{
                   {d.title}
                 </td>
                 <td className="px-4 py-3 text-xs text-neutral-700">
-                  {d.employeeId === 'ALL_EMPLOYEES' ? (
+                  {d.employeeId === 'ALL_EMPLOYEES' ||
+                  (d.category === 'Leave Calculation Summary' &&
+                    (!d.employeeId || d.employeeId === 'EMP-001')) ? (
                     <Badge variant="success">All Employees</Badge>
                   ) : (
                     d.employeeName
@@ -424,7 +524,7 @@ export const DocumentVaultView: React.FC<{
                 </td>
                 {isAdmin && (
                   <td className="px-4 py-3">
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       {d.status !== 'Verified' && (
                         <Button
                           size="xs"
@@ -437,12 +537,28 @@ export const DocumentVaultView: React.FC<{
                       {d.status !== 'Rejected' && (
                         <Button
                           size="xs"
-                          variant="danger"
+                          variant="secondary"
                           onClick={() => handleVerifyStatus(d, 'Rejected')}
                         >
                           Reject
                         </Button>
                       )}
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        icon={<RefreshCw className="w-3 h-3" />}
+                        onClick={() => openReplaceDocument(d)}
+                      >
+                        Replace
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant="danger"
+                        icon={<Trash2 className="w-3 h-3" />}
+                        onClick={() => setDeleteTargetDoc(d)}
+                      >
+                        Delete
+                      </Button>
                     </div>
                   </td>
                 )}
@@ -452,12 +568,17 @@ export const DocumentVaultView: React.FC<{
         )}
       </Card>
 
-      {/* Upload Document Modal */}
+      {/* Upload / Replace Document Modal */}
       <Modal
         isOpen={uploadOpen}
-        onClose={() => setUploadOpen(false)}
+        onClose={() => {
+          setReplacingDoc(null);
+          setUploadOpen(false);
+        }}
         title={
-          category === 'Leave Calculation Summary'
+          replacingDoc
+            ? `Replace Document — ${replacingDoc.title}`
+            : category === 'Leave Calculation Summary'
             ? 'Upload Leave Calculation Summary'
             : 'Upload Corporate Document'
         }
@@ -550,10 +671,69 @@ export const DocumentVaultView: React.FC<{
               icon={<Upload className="w-4 h-4" />}
               disabled={uploading}
             >
-              {uploading ? 'Uploading...' : 'Upload Document'}
+              {uploading
+                ? 'Uploading...'
+                : replacingDoc
+                ? 'Replace & Publish Document'
+                : 'Upload Document'}
             </Button>
           </div>
         </form>
+      </Modal>
+
+      {/* Admin Delete Document Confirmation Modal */}
+      <Modal
+        isOpen={Boolean(deleteTargetDoc)}
+        onClose={() => !deleting && setDeleteTargetDoc(null)}
+        title="Delete Uploaded Document"
+        subtitle="Removing this document deletes it from Employee Documents for all assigned employees."
+      >
+        {deleteTargetDoc && (
+          <div className="space-y-4">
+            <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-950 space-y-1">
+              <div className="font-bold text-sm">{deleteTargetDoc.title}</div>
+              <div>
+                <strong>Category:</strong> {deleteTargetDoc.category}
+              </div>
+              <div className="font-mono">
+                <strong>File:</strong> {deleteTargetDoc.fileName} (
+                {deleteTargetDoc.fileSizeKb} KB)
+              </div>
+              <div>
+                <strong>Assigned To:</strong> {deleteTargetDoc.employeeName}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-neutral-200">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setDeleteTargetDoc(null)}
+                disabled={deleting}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                icon={<Upload className="w-3.5 h-3.5" />}
+                onClick={() => handleConfirmDeleteDocument(true)}
+                disabled={deleting}
+              >
+                {deleting ? 'Deleting...' : 'Delete & Upload New File'}
+              </Button>
+              <Button
+                type="button"
+                variant="danger"
+                icon={<Trash2 className="w-3.5 h-3.5" />}
+                onClick={() => handleConfirmDeleteDocument(false)}
+                disabled={deleting}
+              >
+                {deleting ? 'Deleting...' : 'Delete Permanently'}
+              </Button>
+            </div>
+          </div>
+        )}
       </Modal>
     </div>
   );
