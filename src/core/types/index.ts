@@ -582,8 +582,13 @@ export interface ShowupWfhRequest {
   startDate: string; // YYYY-MM-DD
   endDate: string;   // YYYY-MM-DD
   days: number;
+  isHalfDay?: boolean;
   monthKey: string;  // YYYY-MM (for enforcing max 4 WFH days/month)
   reason?: string;
+  managerApprovalFileName?: string;
+  managerApprovalFileType?: string;
+  managerApprovalFileSizeKb?: number;
+  managerApprovalDataUrl?: string;
   status: 'Pending' | 'Approved' | 'Rejected';
   appliedAt: string;
   reviewedBy?: string;

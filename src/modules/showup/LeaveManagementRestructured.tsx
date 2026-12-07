@@ -15,6 +15,8 @@ import {
   History,
   ShieldCheck,
   Users,
+  Eye,
+  Download,
 } from 'lucide-react';
 import {
   Card,
@@ -103,8 +105,13 @@ export const LeaveManagementRestructured: React.FC<
     new Date().toISOString().slice(0, 10)
   );
   const [wfhEnd, setWfhEnd] = useState(new Date().toISOString().slice(0, 10));
+  const [wfhIsHalfDay, setWfhIsHalfDay] = useState(false);
   const [wfhReason, setWfhReason] = useState('');
+  const [wfhApprovalFile, setWfhApprovalFile] = useState<File | null>(null);
+  const [wfhApprovalDataUrl, setWfhApprovalDataUrl] = useState<string>('');
   const [wfhError, setWfhError] = useState('');
+  const [previewWfhApproval, setPreviewWfhApproval] =
+    useState<ShowupWfhRequest | null>(null);
 
   // Admin AL Configurator Modal
   const [alConfigModalOpen, setAlConfigModalOpen] = useState(false);
@@ -788,20 +795,67 @@ export const LeaveManagementRestructured: React.FC<
     );
   };
 
-  // Submit WFH Application (Enforces 4 WFH days/month limit & prevents overlaps)
+  const handleWfhApprovalFileSelect = (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    setWfhError('');
+    const file = e.target.files?.[0];
+    if (!file) {
+      setWfhApprovalFile(null);
+      setWfhApprovalDataUrl('');
+      return;
+    }
+    const ext = file.name.split('.').pop()?.toLowerCase() || '';
+    const allowed = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'pdf'];
+    if (!allowed.includes(ext)) {
+      setWfhError(
+        `Invalid screenshot format (.${ext}). Please upload PNG, JPG, JPEG, WEBP, or PDF.`
+      );
+      setWfhApprovalFile(null);
+      setWfhApprovalDataUrl('');
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setWfhError('Screenshot file exceeds 5 MB limit. Please upload a smaller image.');
+      setWfhApprovalFile(null);
+      setWfhApprovalDataUrl('');
+      return;
+    }
+    setWfhApprovalFile(file);
+    const reader = new FileReader();
+    reader.onload = () => {
+      setWfhApprovalDataUrl(String(reader.result || ''));
+    };
+    reader.onerror = () => {
+      setWfhError('Failed to read the selected screenshot file.');
+      setWfhApprovalFile(null);
+      setWfhApprovalDataUrl('');
+    };
+    reader.readAsDataURL(file);
+  };
+
+  // Submit WFH Application (Enforces 4 WFH days/month limit, Half-Day WFH, & compulsory Manager Approval screenshot)
   const handleSubmitWfhRequest = async (e: React.FormEvent) => {
     e.preventDefault();
     setWfhError('');
 
+    if (!wfhApprovalFile || !wfhApprovalDataUrl) {
+      setWfhError(
+        'Compulsory Attachment Required: Please attach the "Approval from Manager" screenshot before submitting your WFH request.'
+      );
+      return;
+    }
+
+    const effectiveEnd = wfhIsHalfDay ? wfhStart : wfhEnd;
     const startMs = new Date(wfhStart).getTime();
-    const endMs = new Date(wfhEnd).getTime();
+    const endMs = new Date(effectiveEnd).getTime();
     if (endMs < startMs) {
       setWfhError('End date cannot be earlier than start date.');
       return;
     }
 
     const startMonth = wfhStart.slice(0, 7);
-    const endMonth = wfhEnd.slice(0, 7);
+    const endMonth = effectiveEnd.slice(0, 7);
     if (startMonth !== endMonth) {
       setWfhError(
         'Please submit WFH applications within a single calendar month so the 4-day monthly limit can be accurately tracked.'
@@ -809,10 +863,12 @@ export const LeaveManagementRestructured: React.FC<
       return;
     }
 
-    const days = Math.max(
+    const rawDays = Math.max(
       1,
       Math.round((endMs - startMs) / (1000 * 60 * 60 * 24)) + 1
     );
+    const isHalfDay = wfhIsHalfDay && rawDays === 1;
+    const days = isHalfDay ? 0.5 : rawDays;
 
     // 1. Check duplicate or overlapping WFH applications for this employee
     const overlapping = myWfhRequests.find((existing) => {
@@ -835,13 +891,15 @@ export const LeaveManagementRestructured: React.FC<
         (w.monthKey === startMonth || w.startDate.startsWith(startMonth)) &&
         w.status !== 'Rejected'
     );
-    const alreadyCommittedDays = monthWfhReqs.reduce(
-      (s, w) => s + (w.days || 0),
-      0
-    );
+    const alreadyCommittedDays =
+      Math.round(
+        monthWfhReqs.reduce((s, w) => s + (w.days || 0), 0) * 100
+      ) / 100;
 
     if (alreadyCommittedDays + days > maxWfhPerMonth) {
-      const remaining = Math.max(0, maxWfhPerMonth - alreadyCommittedDays);
+      const remaining =
+        Math.round(Math.max(0, maxWfhPerMonth - alreadyCommittedDays) * 100) /
+        100;
       setWfhError(
         `Monthly WFH Limit Exceeded: Maximum allowed is ${maxWfhPerMonth} WFH days per calendar month. You have already used/requested ${alreadyCommittedDays} day(s) in ${startMonth} (${remaining} day(s) remaining).`
       );
@@ -856,10 +914,20 @@ export const LeaveManagementRestructured: React.FC<
       department: currentEmployee.department,
       reportingManagerId: currentEmployee.reportingManagerId || 'EMP-001',
       startDate: wfhStart,
-      endDate: wfhEnd,
+      endDate: effectiveEnd,
       days,
+      isHalfDay,
       monthKey: startMonth,
-      reason: wfhReason.trim() || 'Remote Work From Home',
+      reason:
+        wfhReason.trim() ||
+        (isHalfDay ? 'Half Work From Home (0.5 Day)' : 'Remote Work From Home'),
+      managerApprovalFileName: wfhApprovalFile.name,
+      managerApprovalFileType: wfhApprovalFile.type || 'image/png',
+      managerApprovalFileSizeKb: Math.max(
+        1,
+        Math.round(wfhApprovalFile.size / 1024)
+      ),
+      managerApprovalDataUrl: wfhApprovalDataUrl,
       status: 'Pending',
       appliedAt: new Date().toISOString(),
     };
@@ -868,16 +936,20 @@ export const LeaveManagementRestructured: React.FC<
 
     await NotificationService.create({
       recipientId: newWfh.reportingManagerId,
-      title: 'New Work From Home (WFH) Request',
-      message: `${currentEmployee.name} requested ${days} WFH day(s) (${wfhStart} to ${wfhEnd}).`,
+      title: isHalfDay
+        ? 'New Half Work From Home (0.5d) Request'
+        : 'New Work From Home (WFH) Request',
+      message: `${currentEmployee.name} requested ${days} WFH day(s) (${wfhStart} to ${effectiveEnd}) with Approval from Manager attached.`,
       route: '/showup',
       actorName: currentEmployee.name,
     });
     if (newWfh.reportingManagerId !== 'EMP-001') {
       await NotificationService.create({
         recipientId: 'EMP-001',
-        title: 'New Work From Home (WFH) Request',
-        message: `${currentEmployee.name} requested ${days} WFH day(s) (${wfhStart} to ${wfhEnd}).`,
+        title: isHalfDay
+          ? 'New Half Work From Home (0.5d) Request'
+          : 'New Work From Home (WFH) Request',
+        message: `${currentEmployee.name} requested ${days} WFH day(s) (${wfhStart} to ${effectiveEnd}) with Approval from Manager attached.`,
         route: '/showup',
         actorName: currentEmployee.name,
       });
@@ -885,10 +957,13 @@ export const LeaveManagementRestructured: React.FC<
 
     showToast(
       'success',
-      'WFH Request Submitted',
-      `${days} WFH day(s) submitted for approval (Zero leave balance deducted).`
+      isHalfDay ? 'Half WFH Request Submitted' : 'WFH Request Submitted',
+      `${days} WFH day(s) submitted with "Approval from Manager" screenshot (Zero leave balance deducted).`
     );
     setWfhReason('');
+    setWfhIsHalfDay(false);
+    setWfhApprovalFile(null);
+    setWfhApprovalDataUrl('');
     setWfhModalOpen(false);
   };
 
@@ -2687,6 +2762,7 @@ export const LeaveManagementRestructured: React.FC<
                 headers={[
                   'Month',
                   'WFH Dates & Days',
+                  'Approval from Manager',
                   'Reason / Comment',
                   'Leave Deduction',
                   'Status',
@@ -2699,7 +2775,28 @@ export const LeaveManagementRestructured: React.FC<
                       {w.monthKey}
                     </td>
                     <td className="px-3 py-2.5 text-xs font-mono">
-                      {w.startDate} → {w.endDate} ({w.days}d)
+                      <div>
+                        {w.startDate} → {w.endDate} ({w.days}d)
+                      </div>
+                      {(w.isHalfDay || w.days === 0.5) && (
+                        <Badge variant="info" className="mt-1">
+                          Half Day WFH
+                        </Badge>
+                      )}
+                    </td>
+                    <td className="px-3 py-2.5">
+                      {w.managerApprovalDataUrl ? (
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          icon={<Eye className="w-3 h-3" />}
+                          onClick={() => setPreviewWfhApproval(w)}
+                        >
+                          View Screenshot
+                        </Button>
+                      ) : (
+                        <span className="text-[11px] text-neutral-400">—</span>
+                      )}
                     </td>
                     <td className="px-3 py-2.5 text-xs text-neutral-600">
                       {w.reason || '-'}
@@ -2746,6 +2843,7 @@ export const LeaveManagementRestructured: React.FC<
                     'Employee',
                     'Month',
                     'WFH Dates & Days',
+                    'Approval from Manager',
                     'Reason / Comment',
                     'Status',
                     'Actions',
@@ -2760,7 +2858,28 @@ export const LeaveManagementRestructured: React.FC<
                         {req.monthKey}
                       </td>
                       <td className="px-3 py-2.5 text-xs font-mono">
-                        {req.startDate} → {req.endDate} ({req.days}d)
+                        <div>
+                          {req.startDate} → {req.endDate} ({req.days}d)
+                        </div>
+                        {(req.isHalfDay || req.days === 0.5) && (
+                          <Badge variant="info" className="mt-1">
+                            Half Day WFH
+                          </Badge>
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5">
+                        {req.managerApprovalDataUrl ? (
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            icon={<Eye className="w-3 h-3" />}
+                            onClick={() => setPreviewWfhApproval(req)}
+                          >
+                            View Screenshot
+                          </Button>
+                        ) : (
+                          <span className="text-[11px] text-neutral-400">—</span>
+                        )}
                       </td>
                       <td className="px-3 py-2.5 text-xs text-neutral-600">
                         {req.reason || '-'}
@@ -3340,6 +3459,7 @@ export const LeaveManagementRestructured: React.FC<
                 headers={[
                   'Employee',
                   'Dates & Days',
+                  'Approval from Manager',
                   'Applied On',
                   'Reason',
                   'Status',
@@ -3354,7 +3474,28 @@ export const LeaveManagementRestructured: React.FC<
                         {req.employeeName}
                       </td>
                       <td className="px-3 py-2.5 text-xs font-mono">
-                        {req.startDate} → {req.endDate} ({req.days}d)
+                        <div>
+                          {req.startDate} → {req.endDate} ({req.days}d)
+                        </div>
+                        {(req.isHalfDay || req.days === 0.5) && (
+                          <Badge variant="info" className="mt-1">
+                            Half Day WFH
+                          </Badge>
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5">
+                        {req.managerApprovalDataUrl ? (
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            icon={<Eye className="w-3 h-3" />}
+                            onClick={() => setPreviewWfhApproval(req)}
+                          >
+                            View Screenshot
+                          </Button>
+                        ) : (
+                          <span className="text-[11px] text-neutral-400">—</span>
+                        )}
                       </td>
                       <td className="px-3 py-2.5 text-xs font-mono text-neutral-500">
                         {req.appliedAt
@@ -3624,7 +3765,9 @@ export const LeaveManagementRestructured: React.FC<
                 value={wfhStart}
                 onChange={(e) => {
                   setWfhStart(e.target.value);
-                  if (wfhEnd < e.target.value) setWfhEnd(e.target.value);
+                  if (wfhIsHalfDay || wfhEnd < e.target.value) {
+                    setWfhEnd(e.target.value);
+                  }
                 }}
                 className="w-full px-3 py-2 text-xs border border-neutral-300 rounded-lg"
               />
@@ -3636,11 +3779,74 @@ export const LeaveManagementRestructured: React.FC<
               <input
                 type="date"
                 required
-                value={wfhEnd}
-                onChange={(e) => setWfhEnd(e.target.value)}
-                className="w-full px-3 py-2 text-xs border border-neutral-300 rounded-lg"
+                disabled={wfhIsHalfDay}
+                value={wfhIsHalfDay ? wfhStart : wfhEnd}
+                onChange={(e) => {
+                  setWfhEnd(e.target.value);
+                  if (e.target.value !== wfhStart) setWfhIsHalfDay(false);
+                }}
+                className="w-full px-3 py-2 text-xs border border-neutral-300 rounded-lg disabled:bg-neutral-100"
               />
             </div>
+          </div>
+
+          {/* Half Work From Home (0.5 Day) Option */}
+          <label className="flex items-center gap-2.5 p-2.5 rounded-lg bg-indigo-50/70 border border-indigo-200 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={wfhIsHalfDay}
+              onChange={(e) => {
+                const checked = e.target.checked;
+                setWfhIsHalfDay(checked);
+                if (checked) {
+                  setWfhEnd(wfhStart);
+                }
+              }}
+              className="w-4 h-4 rounded border-indigo-300 text-indigo-600 focus:ring-indigo-500"
+            />
+            <div className="text-xs">
+              <span className="font-bold text-indigo-950">
+                Apply for Half Work From Home (0.5 Day)
+              </span>
+              <span className="block text-[11px] text-indigo-700">
+                Counts as 0.5 day toward your monthly {maxWfhPerMonth}-day WFH allowance.
+              </span>
+            </div>
+          </label>
+
+          {/* Compulsory Attachment: Approval from Manager */}
+          <div>
+            <label className="block text-xs font-bold text-neutral-700 mb-1">
+              Approval from Manager (Screenshot) *{' '}
+              <span className="text-rose-600 font-semibold">(Compulsory)</span>
+            </label>
+            <input
+              type="file"
+              required
+              accept="image/*,.png,.jpg,.jpeg,.webp,.pdf"
+              onChange={handleWfhApprovalFileSelect}
+              className="w-full text-xs border border-neutral-300 rounded-lg p-2 bg-neutral-50"
+            />
+            <p className="text-[11px] text-neutral-500 mt-1">
+              Attach a screenshot of your manager&apos;s WFH approval (PNG, JPG, JPEG, WEBP, or PDF — max 5 MB).
+            </p>
+            {wfhApprovalFile && wfhApprovalDataUrl && (
+              <div className="mt-2 p-2 rounded-lg bg-emerald-50 border border-emerald-200 flex items-center gap-3">
+                {wfhApprovalFile.type.startsWith('image/') && (
+                  <img
+                    src={wfhApprovalDataUrl}
+                    alt="Approval from Manager preview"
+                    className="w-12 h-12 object-cover rounded border border-emerald-300 shrink-0"
+                  />
+                )}
+                <div className="text-xs text-emerald-900 min-w-0">
+                  <div className="font-bold truncate">{wfhApprovalFile.name}</div>
+                  <div className="text-[11px] text-emerald-700">
+                    {Math.max(1, Math.round(wfhApprovalFile.size / 1024))} KB • Attached
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
           <div>
@@ -3669,6 +3875,60 @@ export const LeaveManagementRestructured: React.FC<
             </Button>
           </div>
         </form>
+      </Modal>
+
+      {/* MODAL: Preview WFH "Approval from Manager" Screenshot */}
+      <Modal
+        isOpen={Boolean(previewWfhApproval)}
+        onClose={() => setPreviewWfhApproval(null)}
+        size="lg"
+        title="Approval from Manager — WFH Attachment"
+        subtitle={
+          previewWfhApproval
+            ? `${previewWfhApproval.employeeName} • ${previewWfhApproval.startDate} to ${previewWfhApproval.endDate} (${previewWfhApproval.days}d)`
+            : ''
+        }
+      >
+        {previewWfhApproval && (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs bg-neutral-50 border border-neutral-200 rounded-lg p-3">
+              <div className="font-mono text-neutral-700">
+                {previewWfhApproval.managerApprovalFileName || 'approval_from_manager'}
+                {previewWfhApproval.managerApprovalFileSizeKb
+                  ? ` (${previewWfhApproval.managerApprovalFileSizeKb} KB)`
+                  : ''}
+              </div>
+              {previewWfhApproval.managerApprovalDataUrl && (
+                <a
+                  href={previewWfhApproval.managerApprovalDataUrl}
+                  download={
+                    previewWfhApproval.managerApprovalFileName ||
+                    `Approval_from_Manager_${previewWfhApproval.employeeName}.png`
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-neutral-900 text-white font-semibold text-xs hover:bg-neutral-800"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Download</span>
+                </a>
+              )}
+            </div>
+
+            {previewWfhApproval.managerApprovalDataUrl?.startsWith('data:image/') ? (
+              <div className="max-h-[65vh] overflow-auto rounded-lg border border-neutral-200 bg-neutral-100 p-2 flex justify-center">
+                <img
+                  src={previewWfhApproval.managerApprovalDataUrl}
+                  alt="Approval from Manager"
+                  className="max-w-full h-auto rounded"
+                />
+              </div>
+            ) : previewWfhApproval.managerApprovalDataUrl ? (
+              <div className="p-4 rounded-lg bg-sky-50 border border-sky-200 text-xs text-sky-900">
+                This attachment is a non-image file (e.g., PDF). Click the{' '}
+                <strong>Download</strong> button above to view it.
+              </div>
+            ) : null}
+          </div>
+        )}
       </Modal>
 
       {/* MODAL: Admin Configure Additional Leave Type (AL) */}

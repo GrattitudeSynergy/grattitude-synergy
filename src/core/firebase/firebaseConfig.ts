@@ -1495,7 +1495,8 @@ export const FirestoreEngine = {
       collectionName === 'showup_salary_slips' ||
       collectionName === 'showup_leave_balances' ||
       collectionName === 'showup_opening_leave_balances' ||
-      collectionName === 'showup_documents'
+      collectionName === 'showup_documents' ||
+      collectionName === 'showup_wfh_requests'
     ) {
       void pullCloudEventLog();
     }
