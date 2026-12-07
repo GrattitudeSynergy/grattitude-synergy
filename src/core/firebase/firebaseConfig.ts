@@ -878,7 +878,7 @@ function reconcileEmployeesAndAuth(
 let centralSyncInitialized = false;
 let cloudEventLogPullPromise: Promise<void> = Promise.resolve();
 let cloudRateLimitRetryCount = 0;
-const PROCESSED_CLOUD_IDS_KEY = 'gs_cloud_processed_ids_v1';
+const PROCESSED_CLOUD_IDS_KEY = 'gs_cloud_processed_ids_v2';
 
 function loadProcessedCloudIds(): Set<string> {
   try {
@@ -1228,12 +1228,30 @@ async function pullCloudEventLog(): Promise<void> {
         try {
           const outer = JSON.parse(trimmed);
           if (!outer || outer.event !== 'message') continue;
-          if (outer.id && processedCloudMessageIds.has(outer.id)) {
-            continue;
-          }
           if (outer.attachment?.url) {
+            if (outer.id && processedCloudMessageIds.has(outer.id)) {
+              continue;
+            }
             attachmentMessages.push(outer);
           } else if (outer.message) {
+            // Always check inline messages so `delete` and `SYNC_DELETED_DOCS` events
+            // are ALWAYS enforced (0 extra network requests) even if an older build had
+            // previously marked the message ID processed before resurrecting a doc.
+            let isDeleteOrSync = false;
+            try {
+              const peek = JSON.parse(outer.message);
+              if (
+                peek?.type === 'SYNC_DELETED_DOCS' ||
+                (peek?.type === 'DOC_MUTATION' && peek?.action === 'delete')
+              ) {
+                isDeleteOrSync = true;
+              }
+            } catch {
+              // Ignore
+            }
+            if (!isDeleteOrSync && outer.id && processedCloudMessageIds.has(outer.id)) {
+              continue;
+            }
             inlineMessages.push(outer);
           }
         } catch {

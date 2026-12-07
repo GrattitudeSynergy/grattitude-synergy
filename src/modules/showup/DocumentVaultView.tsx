@@ -142,6 +142,12 @@ export const DocumentVaultView: React.FC<{
     }
   }, [initialCategoryFilter]);
 
+  // Automatically broadcast any local Admin document deletions once when Admin opens the vault
+  useEffect(() => {
+    if (!isAdmin) return;
+    void FirestoreEngine.broadcastDeletedDocs('showup_documents');
+  }, [isAdmin]);
+
   // Retroactively repair any Leave Calculation Summary documents previously uploaded
   // under Admin's own ID ('EMP-001') so they are visible and synced to ALL_EMPLOYEES.
   useEffect(() => {
