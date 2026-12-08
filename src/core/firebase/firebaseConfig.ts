@@ -49,6 +49,12 @@ export const firebaseConfig = {
 
 const hasLiveFirebaseKeys = Boolean(import.meta.env.VITE_FIREBASE_API_KEY);
 
+// Local Vite middleware (`/api/central-db/*`) only exists when running on localhost dev/preview.
+// Skipping those endpoints on deployed static cloud hosts eliminates 100+ blocking 404 requests on boot.
+const IS_LOCAL_DEV_HOST =
+  typeof window !== 'undefined' &&
+  (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+
 // Dedicated HTTPS Cloud Event Log & Real-Time SSE Endpoint (CORS-enabled across all domains & devices)
 const CLOUD_REALTIME_TOPIC_URL = 'https://ntfy.sh/grattitude_synergy_cloud_db_v2';
 
@@ -1365,7 +1371,7 @@ function applyIncomingPacketToLocal(payload: any): void {
         const knownDelTs = deletedTs[docKey] || 0;
         // CRITICAL: Never allow an older replayed `set`/`update` (e.g. an attachment fetched
         // in Pass 2 after an inline `delete` ran in Pass 1) to resurrect a deleted document!
-        if (!eventTs || !knownDelTs || eventTs <= knownDelTs + 1000) {
+        if (!eventTs || !knownDelTs || eventTs <= knownDelTs) {
           return;
         }
         delete deletedDocs[docKey];
@@ -1778,37 +1784,39 @@ export async function synchronizeWithCentralDatabase(): Promise<void> {
   // 2B. Retroactively enforce database-level access restrictions on all existing Leave & Regularization requests
   migrateExistingLeaveAndRegularizationPermissions();
 
-  // 3. Also sync with Local Vite Server (`/api/central-db/merge`) when running locally
-  const localCollections: Record<string, Record<string, any>> = {};
-  for (const colName of ALL_COLLECTION_NAMES) {
-    const map = readLocalCollection(colName);
-    if (Object.keys(map).length > 0) {
-      localCollections[colName] = map;
+  // 3. Also sync with Local Vite Server (`/api/central-db/merge`) ONLY when running on localhost
+  if (IS_LOCAL_DEV_HOST) {
+    const localCollections: Record<string, Record<string, any>> = {};
+    for (const colName of ALL_COLLECTION_NAMES) {
+      const map = readLocalCollection(colName);
+      if (Object.keys(map).length > 0) {
+        localCollections[colName] = map;
+      }
     }
-  }
 
-  try {
-    const currentSession = getCurrentSessionUser();
-    const res = await fetch('/api/central-db/merge', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        'X-GS-Session-Uid': currentSession?.uid || '',
-        'X-GS-Session-Email': currentSession?.email || '',
-      },
-      body: JSON.stringify({
-        collections: localCollections,
-        authAccounts: getStoredAccounts(),
-        deletedDocIds: getDeletedDocsMap(),
-      }),
-    });
-    if (res.ok && res.headers.get('content-type')?.includes('application/json')) {
-      const mergedState = await res.json();
-      applyCentralStateToLocal(mergedState);
+    try {
+      const currentSession = getCurrentSessionUser();
+      const res = await fetch('/api/central-db/merge', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'X-GS-Session-Uid': currentSession?.uid || '',
+          'X-GS-Session-Email': currentSession?.email || '',
+        },
+        body: JSON.stringify({
+          collections: localCollections,
+          authAccounts: getStoredAccounts(),
+          deletedDocIds: getDeletedDocsMap(),
+        }),
+      });
+      if (res.ok && res.headers.get('content-type')?.includes('application/json')) {
+        const mergedState = await res.json();
+        applyCentralStateToLocal(mergedState);
+      }
+    } catch {
+      // Running without local Vite middleware; Cloud HTTPS Event Log handles sync
     }
-  } catch {
-    // Running on static cloud host without local Vite middleware; Cloud HTTPS Event Log handles sync
   }
 
   // 4. Attach Real-Time SSE Listeners (Cloud SSE + Local SSE + Periodic Cloud Poll)
@@ -1902,34 +1910,36 @@ export async function synchronizeWithCentralDatabase(): Promise<void> {
     if (typeof EventSource !== 'undefined') {
       connectCloudSse();
 
-      // 4B. Local Dev Server SSE Stream (if running locally on Vite)
-      try {
-        const localEs = new EventSource('/api/central-db/stream');
-        localEs.onmessage = (evt) => {
-          try {
-            const payload = JSON.parse(evt.data);
-            if ((payload.type === 'CONNECTED' || payload.type === 'FULL_SYNC') && payload.state) {
-              applyCentralStateToLocal(payload.state);
-            } else if (
-              payload.type === 'COLLECTION_UPDATED' &&
-              payload.collectionName &&
-              payload.collectionData
-            ) {
-              applyCentralStateToLocal({
-                collections: { [payload.collectionName]: payload.collectionData },
-              });
-            } else if (payload.type === 'AUTH_ACCOUNTS_UPDATED' && payload.authAccounts) {
-              applyCentralStateToLocal({ authAccounts: payload.authAccounts });
+      // 4B. Local Dev Server SSE Stream (ONLY when running locally on Vite)
+      if (IS_LOCAL_DEV_HOST) {
+        try {
+          const localEs = new EventSource('/api/central-db/stream');
+          localEs.onmessage = (evt) => {
+            try {
+              const payload = JSON.parse(evt.data);
+              if ((payload.type === 'CONNECTED' || payload.type === 'FULL_SYNC') && payload.state) {
+                applyCentralStateToLocal(payload.state);
+              } else if (
+                payload.type === 'COLLECTION_UPDATED' &&
+                payload.collectionName &&
+                payload.collectionData
+              ) {
+                applyCentralStateToLocal({
+                  collections: { [payload.collectionName]: payload.collectionData },
+                });
+              } else if (payload.type === 'AUTH_ACCOUNTS_UPDATED' && payload.authAccounts) {
+                applyCentralStateToLocal({ authAccounts: payload.authAccounts });
+              }
+            } catch {
+              // Ignore
             }
-          } catch {
-            // Ignore
-          }
-        };
-        localEs.onerror = () => {
-          localEs.close();
-        };
-      } catch {
-        // Ignore on static cloud hosts
+          };
+          localEs.onerror = () => {
+            localEs.close();
+          };
+        } catch {
+          // Ignore on static cloud hosts
+        }
       }
     }
 
@@ -1994,20 +2004,22 @@ async function pushDocMutationToCentralServer(
     });
   }
 
-  // 2. Also persist to local Vite dev server if running locally
-  try {
-    const currentSession = getCurrentSessionUser();
-    await fetch('/api/central-db/doc', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-GS-Session-Uid': currentSession?.uid || '',
-        'X-GS-Session-Email': currentSession?.email || '',
-      },
-      body: JSON.stringify({ action, collectionName, docId, data }),
-    });
-  } catch {
-    // Handled by Cloud HTTPS DB
+  // 2. Also persist to local Vite dev server ONLY when running locally (and not during static seed)
+  if (IS_LOCAL_DEV_HOST && !options?.skipCloudPush) {
+    try {
+      const currentSession = getCurrentSessionUser();
+      await fetch('/api/central-db/doc', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-GS-Session-Uid': currentSession?.uid || '',
+          'X-GS-Session-Email': currentSession?.email || '',
+        },
+        body: JSON.stringify({ action, collectionName, docId, data }),
+      });
+    } catch {
+      // Handled by Cloud HTTPS DB
+    }
   }
 }
 
@@ -2025,14 +2037,16 @@ async function pushAuthAccountToCentralServer(
     });
   }
 
-  try {
-    await fetch('/api/central-db/auth', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ emailKey, account }),
-    });
-  } catch {
-    // Handled by Cloud HTTPS DB
+  if (IS_LOCAL_DEV_HOST && !options?.skipCloudPush) {
+    try {
+      await fetch('/api/central-db/auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ emailKey, account }),
+      });
+    } catch {
+      // Handled by Cloud HTTPS DB
+    }
   }
 }
 
@@ -2478,13 +2492,55 @@ export const AuthEngine = {
   },
 
   async signIn(identifier: string, password: string): Promise<AuthSessionUser> {
-    // Pull latest central cloud DB event log before checking credentials so accounts created on any device work immediately
-    await synchronizeWithCentralDatabase();
-
     const rawInput = identifier.trim().toLowerCase();
     const cleanCode = rawInput.replace(/^#/, '');
     const normalizedEmail = normalizeIdentifier(identifier);
     const inputUsername = normalizedEmail.split('@')[0];
+
+    // Fast path: pull lightweight incremental deltas (non-blocking if local cache already has credentials),
+    // and only await a full cloud sync if the account isn't found locally or the password was reset on another device.
+    const tryLocalLookup = () => {
+      const accounts = getStoredAccounts();
+      const employeesMap = readLocalCollection<any>('employees');
+      const matchedEmployee = Object.values(employeesMap).find((e: any) => {
+        if (!e) return false;
+        const empEmail = (e.email || '').trim().toLowerCase();
+        const empUsername = empEmail.split('@')[0];
+        const empEcode = (e.ecode || '').trim().toLowerCase();
+        const empEcodeClean = empEcode.replace(/^#/, '');
+        const empId = (e.id || '').trim().toLowerCase();
+        const empIdClean = empId.replace(/^#/, '');
+        return (
+          empEmail === normalizedEmail ||
+          (inputUsername && empUsername === inputUsername) ||
+          empEcode === rawInput ||
+          (cleanCode && empEcodeClean === cleanCode) ||
+          empId === rawInput ||
+          (cleanCode && empIdClean === cleanCode)
+        );
+      });
+      const targetEmail = matchedEmployee
+        ? (matchedEmployee.email || '').trim().toLowerCase()
+        : normalizedEmail;
+      const account = accounts[targetEmail] || accounts[normalizedEmail];
+      const expectedPassword =
+        account?.passwordHash && account.passwordHash !== '__AUTO_BIND_ON_FIRST_LOGIN__'
+          ? account.passwordHash
+          : matchedEmployee?.passwordHash;
+      return {
+        matchedEmployee,
+        account,
+        targetEmail,
+        passwordMatches: Boolean(expectedPassword && expectedPassword === password),
+      };
+    };
+
+    const preCheck = tryLocalLookup();
+    if (!preCheck.matchedEmployee || !preCheck.passwordMatches) {
+      await synchronizeWithCentralDatabase();
+    } else {
+      void synchronizeWithCentralDatabase();
+    }
 
     if (hasLiveFirebaseKeys && primaryAuth) {
       try {

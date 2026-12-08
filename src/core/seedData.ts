@@ -1597,5 +1597,7 @@ export async function initializeSeedData(): Promise<void> {
   }
 
   localStorage.setItem(BOOTSTRAP_FLAG_KEY, 'true');
-  await synchronizeWithCentralDatabase();
+  // Run cloud sync in background so the portal renders immediately from local cache
+  // and streams live cloud updates seamlessly into subscribed views.
+  void synchronizeWithCentralDatabase();
 }

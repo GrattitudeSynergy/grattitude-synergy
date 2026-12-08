@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, Suspense, lazy } from 'react';
 import { AuthEngine, FirestoreEngine, type AuthSessionUser } from './core/firebase/firebaseConfig';
 import { initializeSeedData } from './core/seedData';
 import { FiscalService } from './core/services/fiscalService';
@@ -9,12 +9,34 @@ import { LoginScreen } from './core/auth/LoginScreen';
 import { UnmappedUserScreen } from './core/auth/UnmappedUserScreen';
 import { MustChangePasswordModal } from './core/auth/MustChangePasswordModal';
 import { AppShell } from './core/components/AppShell';
-import { EmployeeMasterList } from './core/directory/EmployeeMasterList';
-import { MyProfilePage } from './core/directory/MyProfilePage';
-import { PerformModule } from './modules/perform/PerformModule';
-import { ShowUpModule } from './modules/showup/ShowUpModule';
-import { ConnectModule } from './modules/connect/ConnectModule';
 import type { Employee, AppRoute, Quarter } from './core/types';
+
+// Lazy-load feature modules so the initial login & shell download only a fraction of JS
+const EmployeeMasterList = lazy(() =>
+  import('./core/directory/EmployeeMasterList').then((m) => ({
+    default: m.EmployeeMasterList,
+  }))
+);
+const MyProfilePage = lazy(() =>
+  import('./core/directory/MyProfilePage').then((m) => ({
+    default: m.MyProfilePage,
+  }))
+);
+const PerformModule = lazy(() =>
+  import('./modules/perform/PerformModule').then((m) => ({
+    default: m.PerformModule,
+  }))
+);
+const ShowUpModule = lazy(() =>
+  import('./modules/showup/ShowUpModule').then((m) => ({
+    default: m.ShowUpModule,
+  }))
+);
+const ConnectModule = lazy(() =>
+  import('./modules/connect/ConnectModule').then((m) => ({
+    default: m.ConnectModule,
+  }))
+);
 
 export const App: React.FC = () => {
   const [bootstrapped, setBootstrapped] = useState(false);
@@ -140,29 +162,37 @@ export const App: React.FC = () => {
           }}
           onSignOut={() => AuthEngine.signOut()}
         >
-          {safeRoute === '/perform' && (
-            <PerformModule
-              currentEmployee={currentEmployee}
-              fiscalYear={fiscalYear}
-              quarter={quarter}
-            />
-          )}
+          <Suspense
+            fallback={
+              <div className="p-8 bg-white border border-neutral-200 rounded-xl text-center text-xs text-neutral-500">
+                Loading module...
+              </div>
+            }
+          >
+            {safeRoute === '/perform' && (
+              <PerformModule
+                currentEmployee={currentEmployee}
+                fiscalYear={fiscalYear}
+                quarter={quarter}
+              />
+            )}
 
-          {safeRoute === '/showup' && (
-            <ShowUpModule currentEmployee={currentEmployee} />
-          )}
+            {safeRoute === '/showup' && (
+              <ShowUpModule currentEmployee={currentEmployee} />
+            )}
 
-          {safeRoute === '/connect' && (
-            <ConnectModule currentEmployee={currentEmployee} />
-          )}
+            {safeRoute === '/connect' && (
+              <ConnectModule currentEmployee={currentEmployee} />
+            )}
 
-          {safeRoute === '/profile' && (
-            <MyProfilePage currentEmployee={currentEmployee} />
-          )}
+            {safeRoute === '/profile' && (
+              <MyProfilePage currentEmployee={currentEmployee} />
+            )}
 
-          {safeRoute === '/employee-management' && (
-            <EmployeeMasterList currentEmployee={currentEmployee} />
-          )}
+            {safeRoute === '/employee-management' && (
+              <EmployeeMasterList currentEmployee={currentEmployee} />
+            )}
+          </Suspense>
         </AppShell>
       </ToastProvider>
     </ErrorBoundary>
