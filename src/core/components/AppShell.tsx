@@ -16,7 +16,13 @@ import {
   Download,
   PanelLeftClose,
   PanelLeftOpen,
+  RefreshCw,
+  WifiOff,
 } from 'lucide-react';
+import {
+  FirestoreEngine,
+  type SyncStatusSnapshot,
+} from '../firebase/firebaseConfig';
 import { PermissionsService } from '../services/permissionsService';
 import {
   FiscalService,
@@ -60,7 +66,26 @@ export const AppShell: React.FC<AppShellProps> = ({
       return false;
     }
   });
+  const [syncStatus, setSyncStatus] = useState<SyncStatusSnapshot>({
+    state: 'syncing',
+    pendingOutboxCount: 0,
+    lastSyncedAt: null,
+  });
+  const [manualSyncing, setManualSyncing] = useState(false);
   const notifRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    return FirestoreEngine.subscribeSyncStatus(setSyncStatus);
+  }, []);
+
+  const handleManualSync = async () => {
+    setManualSyncing(true);
+    try {
+      await FirestoreEngine.forceCloudSync();
+    } finally {
+      setManualSyncing(false);
+    }
+  };
 
   const toggleSidebar = () => {
     setSidebarCollapsed((prev) => {
@@ -395,8 +420,59 @@ export const AppShell: React.FC<AppShellProps> = ({
             </div>
           </div>
 
-          {/* Right Controls: Fiscal Context, Audit Trail (Admin/CEO), Notifications */}
+          {/* Right Controls: Real-Time Sync Status, Fiscal Context, Audit Trail, Notifications */}
           <div className="flex items-center gap-3">
+            {/* Real-Time Two-Way Sync Status Pill */}
+            <button
+              type="button"
+              onClick={handleManualSync}
+              disabled={manualSyncing}
+              title={
+                syncStatus.lastSyncedAt
+                  ? `Two-way real-time sync active • Last synced: ${new Date(
+                      syncStatus.lastSyncedAt
+                    ).toLocaleTimeString()} • Click to sync now`
+                  : 'Click to force two-way cloud sync'
+              }
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                syncStatus.state === 'offline'
+                  ? 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
+                  : syncStatus.state === 'reconnecting' ||
+                    syncStatus.state === 'syncing' ||
+                    syncStatus.pendingOutboxCount > 0 ||
+                    manualSyncing
+                  ? 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
+                  : 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+              }`}
+            >
+              {syncStatus.state === 'offline' ? (
+                <WifiOff className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <RefreshCw
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    manualSyncing ||
+                    syncStatus.state === 'syncing' ||
+                    syncStatus.state === 'reconnecting'
+                      ? 'animate-spin'
+                      : ''
+                  }`}
+                />
+              )}
+              <span>
+                {syncStatus.state === 'offline'
+                  ? syncStatus.pendingOutboxCount > 0
+                    ? `Offline (${syncStatus.pendingOutboxCount} queued)`
+                    : 'Offline'
+                  : manualSyncing || syncStatus.state === 'syncing'
+                  ? syncStatus.pendingOutboxCount > 0
+                    ? `Syncing (${syncStatus.pendingOutboxCount})`
+                    : 'Syncing...'
+                  : syncStatus.state === 'reconnecting'
+                  ? 'Reconnecting...'
+                  : 'Live Sync'}
+              </span>
+            </button>
+
             {/* Fiscal Context Selector */}
             <div className="flex items-center gap-1.5 bg-neutral-50 border border-neutral-200 rounded-lg px-2.5 py-1.5">
               <Calendar className="w-3.5 h-3.5 text-neutral-500" />

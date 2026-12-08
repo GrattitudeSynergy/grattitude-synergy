@@ -523,6 +523,25 @@ if (syncChannel) {
   };
 }
 
+// Cross-tab fallback via native storage events (works even if BroadcastChannel is unavailable)
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (event) => {
+    if (!event.key) return;
+    if (event.key.startsWith(STORAGE_PREFIX)) {
+      const colName = event.key.slice(STORAGE_PREFIX.length);
+      if (colName) {
+        memoryCollectionStore.delete(colName);
+        notifyCollectionListeners(colName);
+      }
+    } else if (event.key === DELETED_DOCS_KEY) {
+      memoryCollectionStore.clear();
+      ALL_COLLECTION_NAMES.forEach((colName) => notifyCollectionListeners(colName));
+    } else if (event.key === AUTH_ACCOUNTS_KEY || event.key === AUTH_SESSION_KEY) {
+      notifyAuthListeners();
+    }
+  });
+}
+
 export function getDeletedDocsMap(): Record<string, boolean> {
   try {
     const raw = localStorage.getItem(DELETED_DOCS_KEY);
@@ -644,6 +663,18 @@ function notifyCollectionListeners(collectionName: string): void {
 // UNIFIED EMPLOYEE & AUTH ACCOUNT RECONCILIATION
 // ============================================================================
 
+function mergeNestedSection(primaryObj: any, secondaryObj: any): any {
+  if (!primaryObj && !secondaryObj) return undefined;
+  const out: Record<string, any> = { ...(secondaryObj || {}) };
+  for (const [k, v] of Object.entries(primaryObj || {})) {
+    const isEmpty = v === undefined || v === null || (typeof v === 'string' && v.trim() === '');
+    if (!isEmpty || out[k] === undefined) {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
 function mergeEmployeeRecord(existingEmp: any, incomingEmp: any): any {
   if (!existingEmp) return incomingEmp;
   if (!incomingEmp) return existingEmp;
@@ -671,26 +702,77 @@ function mergeEmployeeRecord(existingEmp: any, incomingEmp: any): any {
     };
   }
 
-  const existingTime = existingEmp.updatedAt ? new Date(existingEmp.updatedAt).getTime() : 0;
-  const incomingTime = incomingEmp.updatedAt ? new Date(incomingEmp.updatedAt).getTime() : 0;
+  const existingTime = Math.max(
+    existingEmp._syncedAt ? new Date(existingEmp._syncedAt).getTime() : 0,
+    existingEmp.updatedAt ? new Date(existingEmp.updatedAt).getTime() : 0
+  );
+  const incomingTime = Math.max(
+    incomingEmp._syncedAt ? new Date(incomingEmp._syncedAt).getTime() : 0,
+    incomingEmp.updatedAt ? new Date(incomingEmp.updatedAt).getTime() : 0
+  );
 
-  if (incomingTime >= existingTime) {
-    return {
-      ...existingEmp,
-      ...incomingEmp,
-      passwordHash:
-        incomingEmp.passwordHash && incomingEmp.passwordHash !== '__AUTO_BIND_ON_FIRST_LOGIN__'
-          ? incomingEmp.passwordHash
-          : existingEmp.passwordHash || incomingEmp.passwordHash,
-    };
-  }
+  const primary = incomingTime >= existingTime ? incomingEmp : existingEmp;
+  const secondary = incomingTime >= existingTime ? existingEmp : incomingEmp;
+
   return {
-    ...incomingEmp,
-    ...existingEmp,
+    ...secondary,
+    ...primary,
+    personal: mergeNestedSection(primary.personal, secondary.personal),
+    employment: mergeNestedSection(primary.employment, secondary.employment),
+    bank: mergeNestedSection(primary.bank, secondary.bank),
+    legalIdentity: mergeNestedSection(primary.legalIdentity, secondary.legalIdentity),
+    shiftConfig: primary.shiftConfig || secondary.shiftConfig,
     passwordHash:
-      existingEmp.passwordHash && existingEmp.passwordHash !== '__AUTO_BIND_ON_FIRST_LOGIN__'
-        ? existingEmp.passwordHash
-        : incomingEmp.passwordHash || existingEmp.passwordHash,
+      primary.passwordHash && primary.passwordHash !== '__AUTO_BIND_ON_FIRST_LOGIN__'
+        ? primary.passwordHash
+        : secondary.passwordHash || primary.passwordHash,
+  };
+}
+
+function mergePerformScorecardRecord(existing: any, incoming: any): any {
+  if (!existing || typeof existing !== 'object') return incoming;
+  if (!incoming || typeof incoming !== 'object') return existing;
+
+  const existingTs = Math.max(
+    existing._syncedAt ? new Date(existing._syncedAt).getTime() : 0,
+    existing.updatedAt ? new Date(existing.updatedAt).getTime() : 0
+  );
+  const incomingTs = Math.max(
+    incoming._syncedAt ? new Date(incoming._syncedAt).getTime() : 0,
+    incoming.updatedAt ? new Date(incoming.updatedAt).getTime() : 0
+  );
+
+  const primary = incomingTs >= existingTs ? incoming : existing;
+  const secondary = incomingTs >= existingTs ? existing : incoming;
+
+  const primaryItems = Array.isArray(primary.items) ? primary.items : [];
+  const secondaryById = new Map<string, any>();
+  if (Array.isArray(secondary.items)) {
+    secondary.items.forEach((it: any) => {
+      if (it?.kpiId) secondaryById.set(it.kpiId, it);
+    });
+  }
+
+  const mergedItems = primaryItems.map((pItem: any) => {
+    const sItem = secondaryById.get(pItem.kpiId);
+    if (!sItem) return pItem;
+    return {
+      ...sItem,
+      ...pItem,
+      selfJustification: pItem.selfJustification || sItem.selfJustification,
+      managerComments: pItem.managerComments || sItem.managerComments,
+      managerScore: pItem.managerScore || sItem.managerScore || 0,
+      ceoScore: pItem.ceoScore || sItem.ceoScore || 0,
+    };
+  });
+
+  return {
+    ...secondary,
+    ...primary,
+    items: mergedItems.length > 0 ? mergedItems : secondary.items || [],
+    manager1on1Notes: primary.manager1on1Notes || secondary.manager1on1Notes,
+    ceoCalibrationNotes: primary.ceoCalibrationNotes || secondary.ceoCalibrationNotes,
+    id: primary.id || secondary.id,
   };
 }
 
@@ -870,11 +952,96 @@ function reconcileEmployeesAndAuth(
 // CENTRAL CLOUD DATABASE & REAL-TIME SSE SYNCHRONIZATION
 // ============================================================================
 
+export interface SyncStatusSnapshot {
+  state: 'live' | 'syncing' | 'reconnecting' | 'offline';
+  pendingOutboxCount: number;
+  lastSyncedAt: string | null;
+}
+
 let centralSyncInitialized = false;
 let cloudEventLogPullPromise: Promise<void> = Promise.resolve();
 let cloudRateLimitRetryCount = 0;
 let lastCloudPullTriggeredAt = 0;
+let outboxFlushInFlight = false;
+let cloudSseReconnectDelayMs = 2000;
+let cloudSseInstance: EventSource | null = null;
+const SYNC_CLIENT_ID = `gs_client_${Math.random().toString(36).slice(2, 10)}_${Date.now().toString(36)}`;
 const PROCESSED_CLOUD_IDS_KEY = 'gs_cloud_processed_ids_v2';
+const SYNC_OUTBOX_KEY = 'gs_sync_outbox_v1';
+const LAST_CLOUD_EVENT_TIME_KEY = 'gs_cloud_last_event_ts_v1';
+
+const syncStatusListeners = new Set<(status: SyncStatusSnapshot) => void>();
+let currentSyncStatus: SyncStatusSnapshot = {
+  state: typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'syncing',
+  pendingOutboxCount: 0,
+  lastSyncedAt: null,
+};
+
+function emitSyncStatus(partial?: Partial<SyncStatusSnapshot>): void {
+  const outboxCount = loadSyncOutbox().length;
+  currentSyncStatus = {
+    ...currentSyncStatus,
+    ...partial,
+    pendingOutboxCount: outboxCount,
+  };
+  syncStatusListeners.forEach((cb) => {
+    try {
+      cb(currentSyncStatus);
+    } catch {
+      // Ignore listener errors
+    }
+  });
+}
+
+function loadLastCloudEventTime(): number {
+  try {
+    const raw = localStorage.getItem(LAST_CLOUD_EVENT_TIME_KEY);
+    const parsed = raw ? Number(raw) : 0;
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function saveLastCloudEventTime(unixSec: number): void {
+  if (!Number.isFinite(unixSec) || unixSec <= 0) return;
+  const prev = loadLastCloudEventTime();
+  if (unixSec > prev) {
+    try {
+      localStorage.setItem(LAST_CLOUD_EVENT_TIME_KEY, String(unixSec));
+    } catch {
+      // Ignore
+    }
+  }
+}
+
+interface QueuedOutboxPacket {
+  mutationId: string;
+  dedupeKey?: string;
+  packet: Record<string, any>;
+  enqueuedAt: number;
+}
+
+function loadSyncOutbox(): QueuedOutboxPacket[] {
+  try {
+    const raw = localStorage.getItem(SYNC_OUTBOX_KEY);
+    if (!raw) return [];
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveSyncOutbox(items: QueuedOutboxPacket[]): void {
+  try {
+    // Keep at most 200 pending entries to protect localStorage quota
+    const trimmed = items.length > 200 ? items.slice(items.length - 200) : items;
+    localStorage.setItem(SYNC_OUTBOX_KEY, JSON.stringify(trimmed));
+  } catch {
+    // Ignore storage quota errors on outbox persistence
+  }
+}
 
 function loadProcessedCloudIds(): Set<string> {
   try {
@@ -899,29 +1066,99 @@ function saveProcessedCloudIds(ids: Set<string>): void {
 
 const processedCloudMessageIds = loadProcessedCloudIds();
 
-async function broadcastCloudRealtimePacket(packet: Record<string, any>): Promise<void> {
+async function sendSingleCloudPacket(packet: Record<string, any>): Promise<boolean> {
   const body = JSON.stringify(packet);
-  const maxAttempts = 3;
+  const maxAttempts = 2;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
       const res = await fetch(CLOUD_REALTIME_TOPIC_URL, {
         method: 'POST',
         body,
       });
-      if (res.ok) return;
+      if (res.ok) return true;
       if ((res.status === 429 || res.status >= 500) && attempt < maxAttempts) {
         await new Promise((r) => setTimeout(r, 1200 * attempt));
         continue;
       }
-      return;
+      return false;
     } catch {
       if (attempt < maxAttempts) {
-        await new Promise((r) => setTimeout(r, 1200 * attempt));
+        await new Promise((r) => setTimeout(r, 1000 * attempt));
         continue;
       }
-      // Offline: local cache retains mutation
+      return false;
     }
   }
+  return false;
+}
+
+async function flushSyncOutbox(): Promise<void> {
+  if (outboxFlushInFlight) return;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    emitSyncStatus({ state: 'offline' });
+    return;
+  }
+
+  let queue = loadSyncOutbox();
+  if (queue.length === 0) return;
+
+  outboxFlushInFlight = true;
+  emitSyncStatus({ state: 'syncing' });
+  try {
+    while (queue.length > 0) {
+      const head = queue[0];
+      const ok = await sendSingleCloudPacket(head.packet);
+      if (!ok) {
+        emitSyncStatus({
+          state: typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'reconnecting',
+        });
+        break;
+      }
+      // Re-read queue in case new mutations were enqueued while sending
+      const latestQueue = loadSyncOutbox().filter((item) => item.mutationId !== head.mutationId);
+      saveSyncOutbox(latestQueue);
+      queue = latestQueue;
+      emitSyncStatus({ lastSyncedAt: new Date().toISOString() });
+    }
+    if (loadSyncOutbox().length === 0) {
+      emitSyncStatus({ state: 'live', lastSyncedAt: new Date().toISOString() });
+    }
+  } finally {
+    outboxFlushInFlight = false;
+  }
+}
+
+async function broadcastCloudRealtimePacket(packet: Record<string, any>): Promise<void> {
+  const mutationId = `mut_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const enrichedPacket: Record<string, any> = {
+    ...packet,
+    clientId: SYNC_CLIENT_ID,
+    mutationId,
+    timestamp: packet.timestamp || new Date().toISOString(),
+  };
+
+  // Deduplicate rapid consecutive `set` mutations for the same docId in the outbox
+  const dedupeKey =
+    enrichedPacket.type === 'DOC_MUTATION' &&
+    enrichedPacket.action === 'set' &&
+    enrichedPacket.collectionName &&
+    enrichedPacket.docId
+      ? `set:${enrichedPacket.collectionName}:${enrichedPacket.docId}`
+      : undefined;
+
+  const currentQueue = loadSyncOutbox().filter(
+    (item) => !dedupeKey || item.dedupeKey !== dedupeKey
+  );
+  currentQueue.push({
+    mutationId,
+    dedupeKey,
+    packet: enrichedPacket,
+    enqueuedAt: Date.now(),
+  });
+  saveSyncOutbox(currentQueue);
+  emitSyncStatus({ state: 'syncing' });
+
+  await flushSyncOutbox();
 }
 
 function mergeLeaveBalanceRecord(existing: any, incoming: any): any {
@@ -1169,6 +1406,8 @@ function applyIncomingPacketToLocal(payload: any): void {
       let nextRecord =
         collectionName === 'employees'
           ? mergeEmployeeRecord(existing, { ...existing, ...incomingStamped, id: docId })
+          : collectionName === 'perform_scorecards'
+          ? mergePerformScorecardRecord(existing, { ...existing, ...incomingStamped, id: docId })
           : collectionName === 'showup_attendance'
           ? mergeAttendanceGpsLocations(existing, { ...existing, ...incomingStamped, id: docId })
           : collectionName === 'showup_exit_requests'
@@ -1248,20 +1487,44 @@ function applyIncomingPacketToLocal(payload: any): void {
   }
 }
 
-async function pullCloudEventLog(): Promise<void> {
+async function pullCloudEventLog(mode: 'full' | 'incremental' = 'incremental'): Promise<void> {
   const runPull = async () => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      emitSyncStatus({ state: 'offline' });
+      return;
+    }
     try {
-      const res = await fetch(`${CLOUD_REALTIME_TOPIC_URL}/json?poll=1&since=all`, {
-        method: 'GET',
-        cache: 'no-store',
-      });
-      if (!res.ok) return;
+      const watermark = loadLastCloudEventTime();
+      const sinceParam =
+        mode === 'incremental' && watermark > 0
+          ? String(Math.max(1, watermark - 5))
+          : 'all';
+      const res = await fetch(
+        `${CLOUD_REALTIME_TOPIC_URL}/json?poll=1&since=${sinceParam}`,
+        {
+          method: 'GET',
+          cache: 'no-store',
+        }
+      );
+      if (!res.ok) {
+        if (res.status === 429 || res.status >= 500) {
+          emitSyncStatus({ state: 'reconnecting' });
+        }
+        return;
+      }
       const text = await res.text();
-      if (!text.trim()) return;
+      if (!text.trim()) {
+        emitSyncStatus({
+          state: loadSyncOutbox().length > 0 ? 'syncing' : 'live',
+          lastSyncedAt: new Date().toISOString(),
+        });
+        return;
+      }
 
       const lines = text.split('\n');
       const inlineMessages: any[] = [];
       const attachmentMessages: any[] = [];
+      let maxEventTime = watermark;
 
       for (const line of lines) {
         const trimmed = line.trim();
@@ -1269,6 +1532,9 @@ async function pullCloudEventLog(): Promise<void> {
         try {
           const outer = JSON.parse(trimmed);
           if (!outer || outer.event !== 'message') continue;
+          if (typeof outer.time === 'number' && outer.time > maxEventTime) {
+            maxEventTime = outer.time;
+          }
           if (outer.attachment?.url) {
             if (outer.id && processedCloudMessageIds.has(outer.id)) {
               continue;
@@ -1279,8 +1545,12 @@ async function pullCloudEventLog(): Promise<void> {
             // are ALWAYS enforced (0 extra network requests) even if an older build had
             // previously marked the message ID processed before resurrecting a doc.
             let isDeleteOrSync = false;
+            let isSelfEcho = false;
             try {
               const peek = JSON.parse(outer.message);
+              if (peek?.clientId && peek.clientId === SYNC_CLIENT_ID) {
+                isSelfEcho = true;
+              }
               if (
                 peek?.type === 'SYNC_DELETED_DOCS' ||
                 (peek?.type === 'DOC_MUTATION' && peek?.action === 'delete')
@@ -1289,6 +1559,10 @@ async function pullCloudEventLog(): Promise<void> {
               }
             } catch {
               // Ignore
+            }
+            if (isSelfEcho) {
+              if (outer.id) processedCloudMessageIds.add(outer.id);
+              continue;
             }
             if (!isDeleteOrSync && outer.id && processedCloudMessageIds.has(outer.id)) {
               continue;
@@ -1319,8 +1593,7 @@ async function pullCloudEventLog(): Promise<void> {
       }
 
       // Pass 2: Fetch unprocessed attachments NEWEST-FIRST so freshly uploaded documents
-      // (such as Leave Calculation Summary PDFs) are always fetched before older history
-      // and never lost to ntfy.sh's per-IP attachment rate limit.
+      // and KPI scorecards are always fetched first and never lost to rate limits.
       let hitRateLimit = false;
       if (attachmentMessages.length > 0) {
         const newestFirst = [...attachmentMessages].reverse().slice(0, 20);
@@ -1333,16 +1606,20 @@ async function pullCloudEventLog(): Promise<void> {
           }
           const result = await resolveCloudOuterMessageDetailed(outer);
           if (result.rateLimited) {
-            // Stop immediately without marking as processed so retry picks it up cleanly
             hitRateLimit = true;
             break;
           }
           if (result.data) {
-            fetchedAttachments.push({
-              time: Number(outer.time) || 0,
-              id: outer.id,
-              data: result.data,
-            });
+            if (result.data.clientId !== SYNC_CLIENT_ID) {
+              fetchedAttachments.push({
+                time: Number(outer.time) || 0,
+                id: outer.id,
+                data: result.data,
+              });
+            } else if (outer.id) {
+              processedCloudMessageIds.add(outer.id);
+              processedIdsChanged = true;
+            }
           } else if (result.permanentFailure && outer.id) {
             processedCloudMessageIds.add(outer.id);
             processedIdsChanged = true;
@@ -1364,27 +1641,36 @@ async function pullCloudEventLog(): Promise<void> {
         }
       }
 
+      if (maxEventTime > watermark && !hitRateLimit && attachmentMessages.length <= 20) {
+        saveLastCloudEventTime(maxEventTime);
+      }
+
       if (processedIdsChanged) {
         saveProcessedCloudIds(processedCloudMessageIds);
       }
 
       if (hitRateLimit && cloudRateLimitRetryCount < 3) {
         cloudRateLimitRetryCount += 1;
+        emitSyncStatus({ state: 'reconnecting' });
         setTimeout(() => {
-          void pullCloudEventLog();
+          void pullCloudEventLog(mode);
         }, 4500 * cloudRateLimitRetryCount);
       } else if (!hitRateLimit) {
         cloudRateLimitRetryCount = 0;
-        // If more than 20 unprocessed attachments existed (e.g. KPI scorecards across many employees),
-        // continue fetching the next batch automatically so nothing gets left behind.
+        emitSyncStatus({
+          state: loadSyncOutbox().length > 0 ? 'syncing' : 'live',
+          lastSyncedAt: new Date().toISOString(),
+        });
         if (attachmentMessages.length > 20) {
           setTimeout(() => {
-            void pullCloudEventLog();
+            void pullCloudEventLog('full');
           }, 1500);
         }
       }
     } catch {
-      // Offline fallback: continues using local persistent cache
+      emitSyncStatus({
+        state: typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'reconnecting',
+      });
     }
   };
 
@@ -1473,8 +1759,9 @@ function applyCentralStateToLocal(state: {
 export async function synchronizeWithCentralDatabase(): Promise<void> {
   if (typeof window === 'undefined') return;
 
-  // 1. Replay Central Cloud Event Log over HTTPS (Works on Vercel, Netlify, mobile, all browsers)
-  await pullCloudEventLog();
+  // 1. Flush any pending offline mutations & replay full Central Cloud Event Log over HTTPS
+  void flushSyncOutbox();
+  await pullCloudEventLog('full');
 
   // 2. Reconcile local employees & authAccounts
   const localDeleted = getDeletedDocsMap();
@@ -1528,25 +1815,59 @@ export async function synchronizeWithCentralDatabase(): Promise<void> {
   if (!centralSyncInitialized) {
     centralSyncInitialized = true;
 
-    // 4A. Global Cloud Real-Time SSE Stream (`ntfy.sh`)
-    if (typeof EventSource !== 'undefined') {
+    // 4A. Auto-Reconnecting Global Cloud Real-Time SSE Stream (`ntfy.sh`)
+    const connectCloudSse = () => {
+      if (typeof EventSource === 'undefined') return;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        emitSyncStatus({ state: 'offline' });
+        return;
+      }
       try {
+        if (cloudSseInstance) {
+          try {
+            cloudSseInstance.close();
+          } catch {
+            // Ignore
+          }
+          cloudSseInstance = null;
+        }
         const cloudEs = new EventSource(`${CLOUD_REALTIME_TOPIC_URL}/sse`);
+        cloudSseInstance = cloudEs;
+
+        cloudEs.onopen = () => {
+          cloudSseReconnectDelayMs = 2000;
+          emitSyncStatus({
+            state: loadSyncOutbox().length > 0 ? 'syncing' : 'live',
+            lastSyncedAt: new Date().toISOString(),
+          });
+          void flushSyncOutbox();
+          void pullCloudEventLog('incremental');
+        };
+
         cloudEs.onmessage = (evt) => {
           void (async () => {
             try {
               const outer = JSON.parse(evt.data);
+              if (typeof outer?.time === 'number') {
+                saveLastCloudEventTime(outer.time);
+              }
               if (outer?.id && processedCloudMessageIds.has(outer.id)) {
                 return;
               }
               if (outer?.event === 'message' && (outer?.message || outer?.attachment?.url)) {
                 const inner = await resolveCloudOuterMessage(outer);
                 if (inner) {
-                  applyIncomingPacketToLocal(inner);
+                  if (inner.clientId !== SYNC_CLIENT_ID) {
+                    applyIncomingPacketToLocal(inner);
+                  }
                   if (outer.id) {
                     processedCloudMessageIds.add(outer.id);
                     saveProcessedCloudIds(processedCloudMessageIds);
                   }
+                  emitSyncStatus({
+                    state: loadSyncOutbox().length > 0 ? 'syncing' : 'live',
+                    lastSyncedAt: new Date().toISOString(),
+                  });
                 }
               }
             } catch {
@@ -1554,9 +1875,32 @@ export async function synchronizeWithCentralDatabase(): Promise<void> {
             }
           })();
         };
+
+        cloudEs.onerror = () => {
+          try {
+            cloudEs.close();
+          } catch {
+            // Ignore
+          }
+          if (cloudSseInstance === cloudEs) {
+            cloudSseInstance = null;
+          }
+          emitSyncStatus({
+            state: typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'reconnecting',
+          });
+          const delay = cloudSseReconnectDelayMs;
+          cloudSseReconnectDelayMs = Math.min(15000, cloudSseReconnectDelayMs * 2);
+          setTimeout(() => {
+            connectCloudSse();
+          }, delay);
+        };
       } catch {
         // Fallback to periodic poll below
       }
+    };
+
+    if (typeof EventSource !== 'undefined') {
+      connectCloudSse();
 
       // 4B. Local Dev Server SSE Stream (if running locally on Vite)
       try {
@@ -1589,22 +1933,36 @@ export async function synchronizeWithCentralDatabase(): Promise<void> {
       }
     }
 
-    // 4C. Real-Time Cloud Poll & Focus Sync (guarantees sync across devices even behind firewalls)
+    // 4C. Fast Incremental Cloud Poll (5s) + Outbox Flush + Full Reconcile (60s)
     setInterval(() => {
-      void pullCloudEventLog();
-    }, 10000);
+      void flushSyncOutbox();
+      void pullCloudEventLog('incremental');
+    }, 5000);
+
+    setInterval(() => {
+      void pullCloudEventLog('full');
+    }, 60000);
 
     window.addEventListener('focus', () => {
-      void pullCloudEventLog();
+      void flushSyncOutbox();
+      void pullCloudEventLog('incremental');
     });
 
     window.addEventListener('online', () => {
-      void pullCloudEventLog();
+      emitSyncStatus({ state: 'syncing' });
+      connectCloudSse();
+      void flushSyncOutbox();
+      void pullCloudEventLog('full');
+    });
+
+    window.addEventListener('offline', () => {
+      emitSyncStatus({ state: 'offline' });
     });
 
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') {
-        void pullCloudEventLog();
+        void flushSyncOutbox();
+        void pullCloudEventLog('incremental');
       }
     });
   }
@@ -1683,9 +2041,20 @@ async function pushAuthAccountToCentralServer(
 // ============================================================================
 
 export const FirestoreEngine = {
+  subscribeSyncStatus(callback: (status: SyncStatusSnapshot) => void): () => void {
+    syncStatusListeners.add(callback);
+    callback(currentSyncStatus);
+    return () => {
+      syncStatusListeners.delete(callback);
+    };
+  },
+
   async forceCloudSync(): Promise<void> {
+    emitSyncStatus({ state: 'syncing' });
+    await flushSyncOutbox();
     memoryCollectionStore.clear();
-    await pullCloudEventLog();
+    await pullCloudEventLog('full');
+    ALL_COLLECTION_NAMES.forEach((colName) => notifyCollectionListeners(colName));
   },
 
   async broadcastDeletedDocs(collectionName: string): Promise<void> {
@@ -1934,8 +2303,14 @@ export const FirestoreEngine = {
       }
     }
 
+    const nowIso = new Date().toISOString();
+    const stampedPartial: any = {
+      ...partial,
+      ...(!options?.skipCloudPush ? { _syncedAt: nowIso, updatedAt: (partial as any).updatedAt || nowIso } : {}),
+    };
+
     if (existingDoc) {
-      let updated: any = { ...existingDoc, ...partial, id: docId };
+      let updated: any = { ...existingDoc, ...stampedPartial, id: docId };
       if (collectionName === 'showup_attendance') {
         updated = mergeAttendanceGpsLocations(existingDoc, updated);
       }
@@ -1947,7 +2322,7 @@ export const FirestoreEngine = {
       writeLocalCollection(collectionName, map);
     }
 
-    await pushDocMutationToCentralServer('update', collectionName, docId, partial, options);
+    await pushDocMutationToCentralServer('update', collectionName, docId, stampedPartial, options);
 
     if (hasLiveFirebaseKeys && firestoreDb) {
       try {
