@@ -2038,63 +2038,6 @@ export const LeaveManagementRestructured: React.FC<
                 </div>
               </div>
             </div>
-
-            {/* EL Transaction Ledger */}
-            <div className="mt-4">
-              <h4 className="text-xs font-bold uppercase text-neutral-500 mb-2 flex items-center gap-1.5">
-                <History className="w-3.5 h-3.5 text-sky-600" />
-                <span>Earned Leave (EL) Complete Transaction History</span>
-              </h4>
-              <Table
-                headers={[
-                  'Effective Date',
-                  'Transaction Type',
-                  'Credit / Deduction',
-                  'Balance After',
-                  'Details & Remarks',
-                  'Processed By',
-                ]}
-              >
-                {(myBalanceDoc?.transactions || [])
-                  .filter((t) => t.section === 'EL')
-                  .map((tx) => (
-                    <tr key={tx.id} className="hover:bg-neutral-50">
-                      <td className="px-3 py-2 text-xs font-mono">
-                        {tx.effectiveDate}
-                      </td>
-                      <td className="px-3 py-2">
-                        <Badge
-                          variant={
-                            tx.transactionType === 'OPENING_BALANCE'
-                              ? 'info'
-                              : tx.amount >= 0
-                              ? 'success'
-                              : 'warning'
-                          }
-                        >
-                          {tx.transactionType.replace(/_/g, ' ')}
-                        </Badge>
-                      </td>
-                      <td
-                        className={`px-3 py-2 text-xs font-mono font-bold ${
-                          tx.amount >= 0 ? 'text-emerald-700' : 'text-rose-700'
-                        }`}
-                      >
-                        {tx.amount >= 0 ? `+${tx.amount}` : tx.amount} d
-                      </td>
-                      <td className="px-3 py-2 text-xs font-mono font-bold">
-                        {tx.balanceAfter} d
-                      </td>
-                      <td className="px-3 py-2 text-xs text-neutral-600">
-                        {tx.remark}
-                      </td>
-                      <td className="px-3 py-2 text-xs text-neutral-500">
-                        {tx.createdBy}
-                      </td>
-                    </tr>
-                  ))}
-              </Table>
-            </div>
           </Card>
 
           {/* Manager / Admin Approval Queue for EL */}
