@@ -16,6 +16,7 @@ import {
   Button,
   Badge,
   Table,
+  Modal,
   EmptyState,
   useToast,
 } from '../../core/components/DesignSystem';
@@ -106,6 +107,9 @@ export const KpiAssignmentPanel: React.FC<{
     useState<PerformQuarterlyWeightageConfig>(SEED_QUARTERLY_WEIGHTAGE_CONFIG);
   const [savingWeights, setSavingWeights] = useState(false);
   const [releasingQuarter, setReleasingQuarter] = useState<Quarter | null>(null);
+  const [reversingQuarter, setReversingQuarter] = useState<Quarter | null>(null);
+  const [confirmReverseQuarter, setConfirmReverseQuarter] =
+    useState<Quarter | null>(null);
 
   const [selectedEmpId, setSelectedEmpId] = useState<string>('');
   const [fiscalYear, setFiscalYear] = useState<string>(defaultFiscalYear);
@@ -886,6 +890,78 @@ export const KpiAssignmentPanel: React.FC<{
     }
   };
 
+  /**
+   * Reverses/undoes the KPI release for a single quarter (Q1, Q2, Q3, or Q4) for the
+   * selected employee without deleting or modifying any existing KPI targets, weightages,
+   * actuals, scores, or notes. Moves the sheet cleanly back to pre-release Admin Draft state.
+   */
+  const handleReverseQuarterRelease = async (targetQ: Quarter) => {
+    if (!selectedEmp) return;
+    const targetSheetId = sheetIdFor(selectedEmp.id, fiscalYear, targetQ);
+    const releasedDoc = scorecards.find(
+      (sc) => !sc.isAdminDraft && sc.id === targetSheetId
+    );
+    if (!releasedDoc) {
+      showToast(
+        'info',
+        `${targetQ} Not Released`,
+        `${selectedEmp.name}'s ${fiscalYear} ${targetQ} KPIs are not currently released.`
+      );
+      setConfirmReverseQuarter(null);
+      return;
+    }
+
+    setReversingQuarter(targetQ);
+    try {
+      const nowIso = new Date().toISOString();
+      const freshest =
+        (await FirestoreEngine.getDocument<PerformScorecard>(
+          'perform_scorecards',
+          targetSheetId
+        )) || releasedDoc;
+
+      const draftId = draftSheetIdFor(selectedEmp.id, fiscalYear, targetQ);
+      const preservedDraft: PerformScorecard = {
+        ...freshest,
+        id: draftId,
+        isAdminDraft: true,
+        kpiReleased: false,
+        updatedAt: nowIso,
+      };
+
+      // Write preserved draft FIRST so zero KPI targets, weightages, or scores are ever lost
+      await FirestoreEngine.setDocument(
+        'perform_scorecards',
+        draftId,
+        preservedDraft
+      );
+      await FirestoreEngine.deleteDocument('perform_scorecards', targetSheetId);
+
+      await AuditService.log({
+        action: 'KPI_QUARTER_RELEASE_REVERSED',
+        actor: currentAdmin,
+        targetId: draftId,
+        targetType: 'PerformScorecard',
+        details: `Admin reversed ${fiscalYear} ${targetQ} KPI release for ${selectedEmp.name} (${selectedEmp.ecode}). All ${preservedDraft.items.length} KPIs, targets, weightages, and scores preserved in pre-release Draft state.`,
+      });
+
+      showToast(
+        'warning',
+        `${targetQ} KPI Release Reversed`,
+        `${selectedEmp.name}'s ${fiscalYear} ${targetQ} KPIs returned to pre-release Draft state. All saved targets, weightages, and scores were preserved intact.`
+      );
+      setConfirmReverseQuarter(null);
+    } catch (err: any) {
+      showToast(
+        'error',
+        `Failed to Reverse ${targetQ} Release`,
+        err?.message || 'Could not reverse quarter KPI release.'
+      );
+    } finally {
+      setReversingQuarter(null);
+    }
+  };
+
   if (!isAdmin) {
     return (
       <Card title="KPI Assignment — Access Restricted">
@@ -1106,30 +1182,46 @@ export const KpiAssignmentPanel: React.FC<{
                         <Badge variant="neutral">Not Released</Badge>
                       )}
                     </div>
-                    <Button
-                      size="xs"
-                      variant={releasedDoc ? 'outline' : 'primary'}
-                      icon={
-                        releasedDoc ? (
-                          <CheckCircle2 className="w-3 h-3" />
-                        ) : (
-                          <Send className="w-3 h-3" />
-                        )
-                      }
-                      disabled={
-                        Boolean(releasedDoc) ||
-                        saving ||
-                        releasingQuarter === q ||
-                        (isCurrentQ && !isWeightValid)
-                      }
-                      onClick={() => handleReleaseQuarterKpi(q)}
-                    >
-                      {releasedDoc
-                        ? `${q} KPI Released`
-                        : releasingQuarter === q
-                        ? `Releasing ${q}...`
-                        : `Release ${q} KPI`}
-                    </Button>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Button
+                        size="xs"
+                        variant={releasedDoc ? 'outline' : 'primary'}
+                        icon={
+                          releasedDoc ? (
+                            <CheckCircle2 className="w-3 h-3" />
+                          ) : (
+                            <Send className="w-3 h-3" />
+                          )
+                        }
+                        disabled={
+                          Boolean(releasedDoc) ||
+                          saving ||
+                          releasingQuarter === q ||
+                          reversingQuarter === q ||
+                          (isCurrentQ && !isWeightValid)
+                        }
+                        onClick={() => handleReleaseQuarterKpi(q)}
+                      >
+                        {releasedDoc
+                          ? `${q} KPI Released`
+                          : releasingQuarter === q
+                          ? `Releasing ${q}...`
+                          : `Release ${q} KPI`}
+                      </Button>
+                      {releasedDoc && (
+                        <Button
+                          size="xs"
+                          variant="danger"
+                          icon={<RotateCcw className="w-3 h-3" />}
+                          disabled={saving || reversingQuarter === q}
+                          onClick={() => setConfirmReverseQuarter(q)}
+                        >
+                          {reversingQuarter === q
+                            ? 'Reversing...'
+                            : 'Reverse Release'}
+                        </Button>
+                      )}
+                    </div>
                   </div>
                 );
               })}
@@ -1477,6 +1569,61 @@ export const KpiAssignmentPanel: React.FC<{
           </Table>
         </Card>
       )}
+
+      {/* Confirm Reverse Quarter KPI Release Modal */}
+      <Modal
+        isOpen={Boolean(confirmReverseQuarter)}
+        onClose={() => !reversingQuarter && setConfirmReverseQuarter(null)}
+        title={
+          confirmReverseQuarter
+            ? `Reverse ${confirmReverseQuarter} KPI Release (${fiscalYear})`
+            : 'Reverse Quarter KPI Release'
+        }
+        subtitle="Return this quarter's KPIs to pre-release Draft state without losing any saved data."
+      >
+        {confirmReverseQuarter && selectedEmp && (
+          <div className="space-y-4">
+            <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 space-y-1.5">
+              <div className="font-bold text-sm">
+                {selectedEmp.name} ({selectedEmp.ecode}) — {fiscalYear}{' '}
+                {confirmReverseQuarter}
+              </div>
+              <p>
+                Reversing the release will hide {confirmReverseQuarter} KPIs from{' '}
+                <strong>{selectedEmp.name}</strong> and return the sheet to its
+                pre-release <strong>Draft</strong> state.
+              </p>
+              <p className="font-semibold text-emerald-800">
+                All existing KPI targets, weightages, actuals, scores, and notes
+                will remain 100% preserved and ready for re-release anytime.
+              </p>
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-neutral-200">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setConfirmReverseQuarter(null)}
+                disabled={Boolean(reversingQuarter)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                variant="danger"
+                icon={<RotateCcw className="w-3.5 h-3.5" />}
+                onClick={() =>
+                  handleReverseQuarterRelease(confirmReverseQuarter)
+                }
+                disabled={Boolean(reversingQuarter)}
+              >
+                {reversingQuarter
+                  ? 'Reversing...'
+                  : `Confirm Reverse ${confirmReverseQuarter} Release`}
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 };

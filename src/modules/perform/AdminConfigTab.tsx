@@ -10,6 +10,8 @@ import {
   Eye,
   EyeOff,
   Layers,
+  Percent,
+  RefreshCw,
 } from 'lucide-react';
 import {
   Card,
@@ -21,6 +23,8 @@ import {
 } from '../../core/components/DesignSystem';
 import { FirestoreEngine } from '../../core/firebase/firebaseConfig';
 import { AuditService } from '../../core/services/auditService';
+import { SEED_QUARTERLY_WEIGHTAGE_CONFIG } from '../../core/seedData';
+import { AVAILABLE_QUARTERS } from '../../core/services/fiscalService';
 import { PerformLockSettings } from '../../core/directory/PerformLockSettings';
 import {
   TARGET_VALUE_TYPES,
@@ -31,6 +35,7 @@ import type {
   Employee,
   PerformKpiMaster,
   PerformGradeConfig,
+  PerformQuarterlyWeightageConfig,
   PerformScorecard,
   PerformPillarsConfig,
   TargetValueType,
@@ -107,6 +112,105 @@ export const AdminConfigTab: React.FC<{
   const [aCut, setACut] = useState<number>(gradeConfig.cutoffs.A);
   const [bCut, setBCut] = useState<number>(gradeConfig.cutoffs.B);
   const [cCut, setCCut] = useState<number>(gradeConfig.cutoffs.C);
+
+  // Quarter-wise Annual KPI Weightage State (Q1 + Q2 + Q3 + Q4 = 100%)
+  const [quarterlyWeights, setQuarterlyWeights] = useState<
+    Record<'Q1' | 'Q2' | 'Q3' | 'Q4', number>
+  >({
+    Q1: SEED_QUARTERLY_WEIGHTAGE_CONFIG.Q1,
+    Q2: SEED_QUARTERLY_WEIGHTAGE_CONFIG.Q2,
+    Q3: SEED_QUARTERLY_WEIGHTAGE_CONFIG.Q3,
+    Q4: SEED_QUARTERLY_WEIGHTAGE_CONFIG.Q4,
+  });
+  const [savingQuarterlyWeights, setSavingQuarterlyWeights] = useState(false);
+  const [syncingKpisToCloud, setSyncingKpisToCloud] = useState(false);
+
+  const handleSyncLevelKpisToCloud = async () => {
+    setSyncingKpisToCloud(true);
+    try {
+      for (const kpi of levelKpis) {
+        await FirestoreEngine.setDocument('perform_kpi_masters', kpi.id, kpi);
+      }
+      await FirestoreEngine.broadcastDeletedDocs('perform_kpi_masters');
+      showToast(
+        'success',
+        `Level ${selectedLevel} KPIs Synced to Cloud`,
+        `Broadcasted all ${levelKpis.length} Level ${selectedLevel} Master KPIs to every device.`
+      );
+    } finally {
+      setSyncingKpisToCloud(false);
+    }
+  };
+
+  useEffect(() => {
+    const unsub = FirestoreEngine.subscribeCollection<any>(
+      'perform_config',
+      (items) => {
+        const found = items.find((i) => i.id === 'quarterly_weightage');
+        if (found) {
+          setQuarterlyWeights({
+            Q1: Number(found.Q1 ?? 25),
+            Q2: Number(found.Q2 ?? 25),
+            Q3: Number(found.Q3 ?? 25),
+            Q4: Number(found.Q4 ?? 25),
+          });
+        }
+      }
+    );
+    return () => unsub();
+  }, []);
+
+  const quarterlyWeightTotal =
+    Math.round(
+      ((Number(quarterlyWeights.Q1) || 0) +
+        (Number(quarterlyWeights.Q2) || 0) +
+        (Number(quarterlyWeights.Q3) || 0) +
+        (Number(quarterlyWeights.Q4) || 0)) *
+        100
+    ) / 100;
+  const isQuarterlyWeightValid = quarterlyWeightTotal === 100;
+
+  const handleSaveQuarterlyWeightage = async () => {
+    if (!isQuarterlyWeightValid) {
+      showToast(
+        'error',
+        'Total Weightage Must Equal 100%',
+        `Q1 + Q2 + Q3 + Q4 currently sums to ${quarterlyWeightTotal}%. Adjust so the total equals 100%.`
+      );
+      return;
+    }
+    setSavingQuarterlyWeights(true);
+    try {
+      const payload: PerformQuarterlyWeightageConfig = {
+        id: 'quarterly_weightage',
+        Q1: Number(quarterlyWeights.Q1) || 0,
+        Q2: Number(quarterlyWeights.Q2) || 0,
+        Q3: Number(quarterlyWeights.Q3) || 0,
+        Q4: Number(quarterlyWeights.Q4) || 0,
+        updatedBy: currentAdmin.name,
+        updatedAt: new Date().toISOString(),
+      };
+      await FirestoreEngine.setDocument(
+        'perform_config',
+        'quarterly_weightage',
+        payload
+      );
+      await AuditService.log({
+        action: 'QUARTERLY_WEIGHTAGE_UPDATED',
+        actor: currentAdmin,
+        targetId: 'quarterly_weightage',
+        targetType: 'PerformQuarterlyWeightageConfig',
+        details: `Updated quarter-wise annual KPI weightages: Q1=${payload.Q1}%, Q2=${payload.Q2}%, Q3=${payload.Q3}%, Q4=${payload.Q4}% (Total=100%).`,
+      });
+      showToast(
+        'success',
+        'Quarterly Weightage Saved',
+        `Saved: Q1 ${payload.Q1}% • Q2 ${payload.Q2}% • Q3 ${payload.Q3}% • Q4 ${payload.Q4}% (Total 100%).`
+      );
+    } finally {
+      setSavingQuarterlyWeights(false);
+    }
+  };
 
   const levelKpis = kpiMasters
     .filter((k) => k.level === selectedLevel)
@@ -582,6 +686,69 @@ export const AdminConfigTab: React.FC<{
         </div>
       </Card>
 
+      {/* Quarter-wise Annual KPI Weightage Configuration (Total = 100%) */}
+      <Card
+        title={
+          <div className="flex items-center gap-2">
+            <Percent className="w-4 h-4 text-sky-600" />
+            <span>Quarter-wise Annual KPI Weightage Configuration</span>
+            <Badge variant={isQuarterlyWeightValid ? 'success' : 'danger'}>
+              Total: {quarterlyWeightTotal}%
+            </Badge>
+          </div>
+        }
+        subtitle="Configure the percentage weightage assigned to Q1, Q2, Q3, and Q4 for the final annual KPI evaluation. Total across all four quarters must equal 100%."
+        action={
+          <Button
+            size="sm"
+            variant="primary"
+            icon={<Save className="w-3.5 h-3.5" />}
+            disabled={!isQuarterlyWeightValid || savingQuarterlyWeights}
+            onClick={handleSaveQuarterlyWeightage}
+          >
+            {savingQuarterlyWeights ? 'Saving...' : 'Save Quarterly Weightage'}
+          </Button>
+        }
+      >
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          {AVAILABLE_QUARTERS.map((q) => (
+            <div
+              key={q}
+              className="p-3 bg-neutral-50 border border-neutral-200 rounded-xl"
+            >
+              <label className="block text-xs font-extrabold text-neutral-800 mb-1">
+                {q} Weightage (%)
+              </label>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  step={1}
+                  value={quarterlyWeights[q]}
+                  onChange={(e) =>
+                    setQuarterlyWeights((prev) => ({
+                      ...prev,
+                      [q]: Math.max(0, Math.min(100, Number(e.target.value) || 0)),
+                    }))
+                  }
+                  className="w-full px-2.5 py-1.5 text-sm font-mono font-bold border border-neutral-300 rounded-lg bg-white"
+                />
+                <span className="text-xs font-bold text-neutral-500">%</span>
+              </div>
+            </div>
+          ))}
+        </div>
+        {!isQuarterlyWeightValid && (
+          <div className="mt-3 p-2.5 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-800 font-semibold flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>
+              Total weightage is currently {quarterlyWeightTotal}%. Adjust Q1–Q4 so the total equals exactly 100%.
+            </span>
+          </div>
+        )}
+      </Card>
+
       {/* Letter Grade Cutoff Configuration */}
       <Card
         title="Enterprise Letter Grade Cutoffs Configuration (AdminConfigTab)"
@@ -679,6 +846,21 @@ export const AdminConfigTab: React.FC<{
                 Level {lvl}
               </button>
             ))}
+            <Button
+              size="xs"
+              variant="outline"
+              icon={
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${
+                    syncingKpisToCloud ? 'animate-spin' : ''
+                  }`}
+                />
+              }
+              disabled={syncingKpisToCloud}
+              onClick={handleSyncLevelKpisToCloud}
+            >
+              {syncingKpisToCloud ? 'Syncing...' : `Sync Level ${selectedLevel} KPIs to All Devices`}
+            </Button>
             <Button
               size="xs"
               variant="primary"

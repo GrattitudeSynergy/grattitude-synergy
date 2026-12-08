@@ -1377,13 +1377,19 @@ export async function initializeSeedData(): Promise<void> {
           String(sc.id || '').includes('FY 2025-26'))
       ) {
         const newId = String(sc.id).replace(/FY 2025-26/g, 'FY 2026-27');
-        const migrated = {
-          ...sc,
-          id: newId,
-          fiscalYear: 'FY 2026-27',
-          updatedAt: sc.updatedAt || nowIso,
-        };
-        await FirestoreEngine.setDocument('perform_scorecards', newId, migrated);
+        const alreadyExistsAtTarget =
+          newId !== sc.id
+            ? await FirestoreEngine.getDocument('perform_scorecards', newId)
+            : null;
+        if (!alreadyExistsAtTarget) {
+          const migrated = {
+            ...sc,
+            id: newId,
+            fiscalYear: 'FY 2026-27',
+            updatedAt: sc.updatedAt || nowIso,
+          };
+          await FirestoreEngine.setDocument('perform_scorecards', newId, migrated);
+        }
         if (newId !== sc.id) {
           await FirestoreEngine.deleteDocument('perform_scorecards', sc.id);
         }

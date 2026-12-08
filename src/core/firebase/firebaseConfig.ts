@@ -80,11 +80,6 @@ const AUTH_SESSION_KEY = 'gs_firebase_auth_session_v1';
 const DELETED_DOCS_KEY = 'gs_firestore_deleted_docs_v1';
 const DELETED_DOC_TIMESTAMPS_KEY = 'gs_firestore_deleted_ts_v1';
 
-const STATIC_SEED_COLLECTION_NAMES = [
-  'perform_kpi_masters',
-  'perform_intern_roadmaps',
-];
-
 const ALL_COLLECTION_NAMES = [
   'employees',
   'notifications',
@@ -878,6 +873,7 @@ function reconcileEmployeesAndAuth(
 let centralSyncInitialized = false;
 let cloudEventLogPullPromise: Promise<void> = Promise.resolve();
 let cloudRateLimitRetryCount = 0;
+let lastCloudPullTriggeredAt = 0;
 const PROCESSED_CLOUD_IDS_KEY = 'gs_cloud_processed_ids_v2';
 
 function loadProcessedCloudIds(): Set<string> {
@@ -904,13 +900,27 @@ function saveProcessedCloudIds(ids: Set<string>): void {
 const processedCloudMessageIds = loadProcessedCloudIds();
 
 async function broadcastCloudRealtimePacket(packet: Record<string, any>): Promise<void> {
-  try {
-    await fetch(CLOUD_REALTIME_TOPIC_URL, {
-      method: 'POST',
-      body: JSON.stringify(packet),
-    });
-  } catch {
-    // Ignore if offline
+  const body = JSON.stringify(packet);
+  const maxAttempts = 3;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const res = await fetch(CLOUD_REALTIME_TOPIC_URL, {
+        method: 'POST',
+        body,
+      });
+      if (res.ok) return;
+      if ((res.status === 429 || res.status >= 500) && attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 1200 * attempt));
+        continue;
+      }
+      return;
+    } catch {
+      if (attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 1200 * attempt));
+        continue;
+      }
+      // Offline: local cache retains mutation
+    }
   }
 }
 
@@ -1125,16 +1135,47 @@ function applyIncomingPacketToLocal(payload: any): void {
         saveDeletedDocsMap(deletedDocs);
       }
       const existing = map[docId] || { id: docId };
+
+      // Universal Last-Write-Wins (LWW) protection across ALL collections:
+      // Never allow an older replayed cloud packet to overwrite or reset newer local changes
+      // (e.g. newly edited KPIs, scorecards, quarterly weightages, attendance, leaves, etc.).
+      const existingTs = Math.max(
+        existing?._syncedAt ? new Date(existing._syncedAt).getTime() : 0,
+        existing?.updatedAt ? new Date(existing.updatedAt).getTime() : 0
+      );
+      const incomingTs = Math.max(
+        eventTs || 0,
+        data?._syncedAt ? new Date(data._syncedAt).getTime() : 0,
+        data?.updatedAt ? new Date(data.updatedAt).getTime() : 0
+      );
+      if (
+        map[docId] &&
+        existingTs > 0 &&
+        incomingTs > 0 &&
+        incomingTs < existingTs &&
+        collectionName !== 'employees' &&
+        collectionName !== 'showup_attendance' &&
+        collectionName !== 'showup_exit_requests' &&
+        collectionName !== 'showup_leave_balances'
+      ) {
+        return;
+      }
+
+      const incomingStamped = {
+        ...data,
+        ...(incomingTs > 0 ? { _syncedAt: new Date(incomingTs).toISOString() } : {}),
+      };
+
       let nextRecord =
         collectionName === 'employees'
-          ? mergeEmployeeRecord(existing, { ...existing, ...data, id: docId })
+          ? mergeEmployeeRecord(existing, { ...existing, ...incomingStamped, id: docId })
           : collectionName === 'showup_attendance'
-          ? mergeAttendanceGpsLocations(existing, { ...existing, ...data, id: docId })
+          ? mergeAttendanceGpsLocations(existing, { ...existing, ...incomingStamped, id: docId })
           : collectionName === 'showup_exit_requests'
-          ? mergeExitRecord(existing, { ...existing, ...data, id: docId })
+          ? mergeExitRecord(existing, { ...existing, ...incomingStamped, id: docId })
           : collectionName === 'showup_leave_balances'
-          ? mergeLeaveBalanceRecord(existing, { ...existing, ...data, id: docId })
-          : { ...existing, ...data, id: docId };
+          ? mergeLeaveBalanceRecord(existing, { ...existing, ...incomingStamped, id: docId })
+          : { ...existing, ...incomingStamped, id: docId };
 
       if (RLS_PROTECTED_REQUEST_COLLECTIONS.has(collectionName)) {
         const empMap = readLocalCollection<any>('employees');
@@ -1334,6 +1375,13 @@ async function pullCloudEventLog(): Promise<void> {
         }, 4500 * cloudRateLimitRetryCount);
       } else if (!hitRateLimit) {
         cloudRateLimitRetryCount = 0;
+        // If more than 20 unprocessed attachments existed (e.g. KPI scorecards across many employees),
+        // continue fetching the next batch automatically so nothing gets left behind.
+        if (attachmentMessages.length > 20) {
+          setTimeout(() => {
+            void pullCloudEventLog();
+          }, 1500);
+        }
       }
     } catch {
       // Offline fallback: continues using local persistent cache
@@ -1549,6 +1597,16 @@ export async function synchronizeWithCentralDatabase(): Promise<void> {
     window.addEventListener('focus', () => {
       void pullCloudEventLog();
     });
+
+    window.addEventListener('online', () => {
+      void pullCloudEventLog();
+    });
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        void pullCloudEventLog();
+      }
+    });
   }
 }
 
@@ -1563,8 +1621,11 @@ async function pushDocMutationToCentralServer(
   data?: any,
   options?: { skipCloudPush?: boolean }
 ): Promise<void> {
-  if (!options?.skipCloudPush && !STATIC_SEED_COLLECTION_NAMES.includes(collectionName)) {
+  if (!options?.skipCloudPush) {
     // 1. Broadcast & persist delta in Central Cloud Event Log over HTTPS
+    // Note: Initial static seeding explicitly passes { skipCloudPush: true },
+    // so Admin edits/additions to perform_kpi_masters & perform_intern_roadmaps
+    // now sync reliably to every device.
     await broadcastCloudRealtimePacket({
       type: 'DOC_MUTATION',
       action,
@@ -1660,17 +1721,11 @@ export const FirestoreEngine = {
     const initialMap = readLocalCollection<T>(collectionName);
     callback(filterCollectionByDatabaseRLS(collectionName, Object.values(initialMap)));
 
-    // Trigger background cloud sync when subscribing to core, settings, exit, leave balance, or salary slip collections
-    if (
-      collectionName === 'employees' ||
-      collectionName === 'app_settings' ||
-      collectionName === 'showup_exit_requests' ||
-      collectionName === 'showup_salary_slips' ||
-      collectionName === 'showup_leave_balances' ||
-      collectionName === 'showup_opening_leave_balances' ||
-      collectionName === 'showup_documents' ||
-      collectionName === 'showup_wfh_requests'
-    ) {
+    // Trigger debounced background cloud sync for EVERY collection so changes made anywhere
+    // in the system (Perform, Show Up, Connect CRM, Directory, Settings) stay synced everywhere.
+    const nowMs = Date.now();
+    if (nowMs - lastCloudPullTriggeredAt > 2500) {
+      lastCloudPullTriggeredAt = nowMs;
       void pullCloudEventLog();
     }
 
@@ -1802,7 +1857,12 @@ export const FirestoreEngine = {
     }
 
     const map = readLocalCollection<T>(collectionName);
-    let fullDoc: any = { ...data, id: docId };
+    const nowIso = new Date().toISOString();
+    let fullDoc: any = {
+      ...data,
+      id: docId,
+      ...(!options?.skipCloudPush ? { _syncedAt: nowIso } : {}),
+    };
 
     if (collectionName === 'showup_attendance' && map[docId]) {
       fullDoc = mergeAttendanceGpsLocations(map[docId], fullDoc);

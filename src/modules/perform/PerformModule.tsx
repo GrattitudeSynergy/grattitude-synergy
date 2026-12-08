@@ -169,9 +169,13 @@ export const PerformModule: React.FC<{
     };
   }, []);
 
-  // Filter assigned scorecards for current fiscal cycle (exclude unassigned Admin drafts)
+  // Filter assigned & released scorecards for current fiscal cycle (exclude unassigned Admin drafts and reversed releases)
   const cycleScorecards = scorecards.filter(
-    (sc) => !sc.isAdminDraft && sc.fiscalYear === fiscalYear && sc.quarter === quarter
+    (sc) =>
+      !sc.isAdminDraft &&
+      sc.kpiReleased !== false &&
+      sc.fiscalYear === fiscalYear &&
+      sc.quarter === quarter
   );
 
   const myScorecardId = `${currentEmployee.id}_${fiscalYear}_${quarter}`;
@@ -692,6 +696,7 @@ export const PerformModule: React.FC<{
             const myFyCards = scorecards.filter(
               (sc) =>
                 !sc.isAdminDraft &&
+                sc.kpiReleased !== false &&
                 sc.employeeId === currentEmployee.id &&
                 sc.fiscalYear === fiscalYear
             );
