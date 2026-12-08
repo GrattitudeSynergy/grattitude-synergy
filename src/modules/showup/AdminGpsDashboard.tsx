@@ -32,6 +32,10 @@ import { FirestoreEngine } from '../../core/firebase/firebaseConfig';
 import { PermissionsService } from '../../core/services/permissionsService';
 import { AuditService } from '../../core/services/auditService';
 import {
+  formatDurationMsToHHMM,
+  getRecordNetDurationMs,
+} from './policyEngine';
+import {
   DEFAULT_OFFICE_LOCATION_CONFIG,
   DEFAULT_OFFICE_RADIUS_METERS,
   evaluateAttendanceLocation,
@@ -1074,7 +1078,7 @@ export const AdminGpsDashboard: React.FC<{
                             : '—'}
                         </div>
                         <div className="text-[11px] font-mono text-neutral-500 mt-0.5">
-                          Total: {rec.totalHours || 0}h
+                          Total: {formatDurationMsToHHMM(getRecordNetDurationMs(rec))}
                         </div>
                       </>
                     ) : (

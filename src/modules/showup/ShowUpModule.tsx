@@ -40,6 +40,7 @@ import {
 } from '../../core/seedData';
 import { PolicyEngine } from './policyEngine';
 import { PunchWidget } from './PunchWidget';
+import { DailyAttendanceDetailsTable } from './DailyAttendanceDetailsTable';
 import { AttendanceCalendar } from './AttendanceCalendar';
 import { DocumentVaultView } from './DocumentVaultView';
 import { AdminGpsDashboard } from './AdminGpsDashboard';
@@ -1086,6 +1087,7 @@ export const ShowUpModule: React.FC<{
             policy={policy}
             leaveBalance={myLeaveBalance}
           />
+          <DailyAttendanceDetailsTable records={myAttendance} />
           <AttendanceCalendar records={myAttendance} holidays={holidays} />
         </div>
       )}

@@ -16,7 +16,11 @@ import {
 } from 'lucide-react';
 import { Badge, Button, useToast } from '../../core/components/DesignSystem';
 import { PermissionsService } from '../../core/services/permissionsService';
-import { PolicyEngine } from './policyEngine';
+import {
+  PolicyEngine,
+  formatDurationMsToHHMM,
+  getRecordNetDurationMs,
+} from './policyEngine';
 import type {
   Employee,
   ShowupAttendanceRecord,
@@ -802,8 +806,12 @@ export const WhoIsInOfficeDashboard: React.FC<WhoIsInOfficeProps> = ({
                           <strong>Designation:</strong> {item.employee.designation}
                         </div>
                         <div>
-                          <strong>Total Hours Logged:</strong>{' '}
-                          {item.record?.totalHours || 0} hrs
+                          <strong>Total Duration Logged:</strong>{' '}
+                          <span className="font-mono">
+                            {formatDurationMsToHHMM(
+                              getRecordNetDurationMs(item.record)
+                            )}
+                          </span>
                         </div>
                         {!hideGpsLocations && firstInPunch?.gpsLocation && (
                           <div className="pt-1 flex items-center gap-2 text-emerald-700 font-mono">

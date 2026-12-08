@@ -1,11 +1,14 @@
 import type {
   Employee,
   ShowupPolicyConfig,
+  ShowupAttendanceRecord,
   AttendanceStatus,
   ShowupLeaveRequest,
   ShowupLeaveBalance,
   LeaveTransactionEntry,
 } from '../../core/types';
+
+type AttendancePunchItem = NonNullable<ShowupAttendanceRecord['punches']>[number];
 
 // ============================================================================
 // SHOW UP HRMS POLICY, INDIVIDUAL SHIFT, LEAVE ACCRUAL & PAYROLL ENGINE
@@ -41,6 +44,119 @@ export function formatTime12Hour(timeStr: string): string {
   const period = h >= 12 ? 'PM' : 'AM';
   const h12 = h % 12 === 0 ? 12 : h % 12;
   return `${String(h12).padStart(2, '0')}:${String(m || 0).padStart(2, '0')} ${period}`;
+}
+
+/**
+ * Formats a duration in milliseconds into HH:MM where minutes are strictly 00–59.
+ * Example: 11 hours 59 minutes -> "11:59".
+ */
+export function formatDurationMsToHHMM(durationMs: number): string {
+  const safeMs = Math.max(0, Number.isFinite(durationMs) ? durationMs : 0);
+  const totalMinutes = Math.floor(safeMs / 60000);
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
+}
+
+/**
+ * Formats decimal hours (e.g. 11.9833) into HH:MM where minutes are strictly 00–59.
+ * Example: 11.9833 -> "11:59", 8.5 -> "08:30".
+ */
+export function formatDecimalHoursToHHMM(decimalHours?: number): string {
+  const safeHrs = Math.max(0, Number.isFinite(Number(decimalHours)) ? Number(decimalHours) : 0);
+  const totalMinutes = Math.round(safeHrs * 60);
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
+}
+
+export interface AttendanceSessionDetail {
+  sessionNumber: number;
+  checkInPunch: AttendancePunchItem;
+  checkOutPunch?: AttendancePunchItem;
+  durationMs: number;
+  isOngoing: boolean;
+}
+
+/**
+ * Pairs sequential IN / OUT punches into distinct work sessions and computes exact total duration in ms.
+ * Supports unlimited check-ins and check-outs on the same day.
+ */
+export function extractAttendanceSessions(
+  punches?: AttendancePunchItem[],
+  liveNowMs?: number
+): { sessions: AttendanceSessionDetail[]; totalDurationMs: number } {
+  const list = Array.isArray(punches) ? punches : [];
+  const sessions: AttendanceSessionDetail[] = [];
+  let pendingIn: AttendancePunchItem | null = null;
+  let totalDurationMs = 0;
+
+  for (const punch of list) {
+    if (!punch || !punch.timestamp) continue;
+    if (punch.type === 'IN') {
+      if (pendingIn) {
+        // Previous IN had no OUT before a new IN; record it as unclosed (0ms)
+        sessions.push({
+          sessionNumber: sessions.length + 1,
+          checkInPunch: pendingIn,
+          durationMs: 0,
+          isOngoing: false,
+        });
+      }
+      pendingIn = punch;
+    } else if (punch.type === 'OUT') {
+      if (pendingIn) {
+        const inMs = new Date(pendingIn.timestamp).getTime();
+        const outMs = new Date(punch.timestamp).getTime();
+        const durMs = Number.isFinite(inMs) && Number.isFinite(outMs) ? Math.max(0, outMs - inMs) : 0;
+        totalDurationMs += durMs;
+        sessions.push({
+          sessionNumber: sessions.length + 1,
+          checkInPunch: pendingIn,
+          checkOutPunch: punch,
+          durationMs: durMs,
+          isOngoing: false,
+        });
+        pendingIn = null;
+      }
+    }
+  }
+
+  if (pendingIn) {
+    const inMs = new Date(pendingIn.timestamp).getTime();
+    const durMs =
+      liveNowMs !== undefined && Number.isFinite(inMs)
+        ? Math.max(0, liveNowMs - inMs)
+        : 0;
+    totalDurationMs += durMs;
+    sessions.push({
+      sessionNumber: sessions.length + 1,
+      checkInPunch: pendingIn,
+      durationMs: durMs,
+      isOngoing: liveNowMs !== undefined,
+    });
+  }
+
+  return { sessions, totalDurationMs };
+}
+
+/**
+ * Returns the exact net work duration in milliseconds for an attendance record,
+ * preferring punch timestamps when available and falling back to totalHours.
+ */
+export function getRecordNetDurationMs(
+  record?: ShowupAttendanceRecord | null,
+  liveNowMs?: number
+): number {
+  if (!record) return 0;
+  if (Array.isArray(record.punches) && record.punches.length > 0) {
+    const { totalDurationMs } = extractAttendanceSessions(record.punches, liveNowMs);
+    if (totalDurationMs > 0 || liveNowMs !== undefined) {
+      const breakMs = (record.breakMinutes || 0) * 60 * 1000;
+      return Math.max(0, totalDurationMs - breakMs);
+    }
+  }
+  return Math.max(0, Math.round((record.totalHours || 0) * 60) * 60000);
 }
 
 export const PolicyEngine = {

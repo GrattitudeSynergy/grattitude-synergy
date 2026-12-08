@@ -21,7 +21,12 @@ import {
 } from '../../core/components/DesignSystem';
 import { FirestoreEngine } from '../../core/firebase/firebaseConfig';
 import { PermissionsService } from '../../core/services/permissionsService';
-import { PolicyEngine } from './policyEngine';
+import {
+  PolicyEngine,
+  formatDecimalHoursToHHMM,
+  formatDurationMsToHHMM,
+  getRecordNetDurationMs,
+} from './policyEngine';
 import type {
   Employee,
   ShowupAttendanceRecord,
@@ -540,8 +545,8 @@ export const AdminEmployeeMonitoring: React.FC<AdminEmployeeMonitoringProps> = (
                       </span>
                     )}
                   </div>
-                  <div className="text-[10px] text-neutral-500 mt-0.5">
-                    Avg: {row.avgHours}h/day
+                  <div className="text-[10px] text-neutral-500 mt-0.5 font-mono">
+                    Avg: {formatDecimalHoursToHHMM(row.avgHours)}/day
                   </div>
                 </td>
 
@@ -770,7 +775,7 @@ export const AdminEmployeeMonitoring: React.FC<AdminEmployeeMonitoringProps> = (
                         </Badge>
                       </td>
                       <td className="px-3 py-2 text-xs font-mono">
-                        {att.totalHours ?? 0}h
+                        {formatDurationMsToHHMM(getRecordNetDurationMs(att))}
                       </td>
                       <td className="px-3 py-2 text-xs">
                         {att.isLate ? 'Yes' : 'No'}

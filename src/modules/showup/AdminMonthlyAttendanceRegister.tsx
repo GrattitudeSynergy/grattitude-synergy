@@ -20,6 +20,11 @@ import {
   useToast,
 } from '../../core/components/DesignSystem';
 import { PermissionsService } from '../../core/services/permissionsService';
+import {
+  formatDecimalHoursToHHMM,
+  formatDurationMsToHHMM,
+  getRecordNetDurationMs,
+} from './policyEngine';
 import { AttendanceCalendar } from './AttendanceCalendar';
 import type {
   Employee,
@@ -644,7 +649,7 @@ export const AdminMonthlyAttendanceRegister: React.FC<
                       {row.absentCount}
                     </td>
                     <td className="py-2 px-2.5 text-center font-mono font-bold text-neutral-800 border-r border-neutral-200">
-                      {row.totalHours}h
+                      {formatDecimalHoursToHHMM(row.totalHours)}
                     </td>
 
                     {row.days.map((dCell) => {
@@ -656,7 +661,9 @@ export const AdminMonthlyAttendanceRegister: React.FC<
                       if (dCell.outTime)
                         tooltipParts.push(`Check-Out: ${dCell.outTime}`);
                       if (dCell.hours !== undefined && dCell.hours > 0)
-                        tooltipParts.push(`Hours: ${dCell.hours}h`);
+                        tooltipParts.push(
+                          `Duration: ${formatDecimalHoursToHHMM(dCell.hours)}`
+                        );
 
                       return (
                         <td
@@ -800,7 +807,7 @@ export const AdminMonthlyAttendanceRegister: React.FC<
                                 : 'Active / Not Checked Out'}
                             </td>
                             <td className="px-4 py-2.5 text-xs font-mono font-bold text-neutral-900">
-                              {rec.totalHours || 0} hrs
+                              {formatDurationMsToHHMM(getRecordNetDurationMs(rec))}
                             </td>
                             <td className="px-4 py-2.5 text-xs space-x-1">
                               {rec.isLate && (
@@ -915,7 +922,7 @@ export const AdminMonthlyAttendanceRegister: React.FC<
                                 : '—'}
                             </td>
                             <td className="px-3 py-2 text-xs font-mono font-bold">
-                              {rec.totalHours || 0}h
+                              {formatDurationMsToHHMM(getRecordNetDurationMs(rec))}
                             </td>
                           </tr>
                         );

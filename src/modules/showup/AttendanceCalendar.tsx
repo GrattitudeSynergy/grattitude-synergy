@@ -1,6 +1,10 @@
 import React, { useState } from 'react';
 import { Calendar, ChevronLeft, ChevronRight } from 'lucide-react';
 import { Card, Badge } from '../../core/components/DesignSystem';
+import {
+  formatDurationMsToHHMM,
+  getRecordNetDurationMs,
+} from './policyEngine';
 import type {
   ShowupAttendanceRecord,
   ShowupHoliday,
@@ -45,7 +49,7 @@ export const AttendanceCalendar: React.FC<{
     dateStr: string;
     dayNumber: number;
     status?: AttendanceStatus;
-    hours?: number;
+    durationMs?: number;
     holidayName?: string;
   }> = [];
 
@@ -65,7 +69,7 @@ export const AttendanceCalendar: React.FC<{
       dateStr,
       dayNumber: d,
       status,
-      hours: rec?.totalHours,
+      durationMs: rec ? getRecordNetDurationMs(rec) : undefined,
       holidayName: hol?.name,
     });
   }
@@ -155,9 +159,9 @@ export const AttendanceCalendar: React.FC<{
               <span className="text-xs font-mono font-bold text-neutral-800">
                 {cell.dayNumber}
               </span>
-              {cell.hours !== undefined && cell.hours > 0 && (
+              {cell.durationMs !== undefined && cell.durationMs > 0 && (
                 <span className="text-[10px] font-mono text-neutral-500">
-                  {cell.hours}h
+                  {formatDurationMsToHHMM(cell.durationMs)}
                 </span>
               )}
             </div>

@@ -8,7 +8,12 @@ import {
 } from 'lucide-react';
 import { Card, Button, Badge, useToast } from '../../core/components/DesignSystem';
 import { FirestoreEngine } from '../../core/firebase/firebaseConfig';
-import { PolicyEngine, formatTime12Hour } from './policyEngine';
+import {
+  PolicyEngine,
+  formatTime12Hour,
+  extractAttendanceSessions,
+  formatDurationMsToHHMM,
+} from './policyEngine';
 import {
   DEFAULT_OFFICE_LOCATION_CONFIG,
   TARGET_GPS_LOCK_ACCURACY_METERS,
@@ -125,25 +130,12 @@ export const PunchWidget: React.FC<{
     todayStr
   );
 
-  // Calculate live elapsed hours if currently clocked in
-  const calculateElapsedHours = (): number => {
-    let totalMs = 0;
-    for (let i = 0; i < punches.length; i += 2) {
-      const inPunch = punches[i];
-      const outPunch = punches[i + 1];
-      if (inPunch && outPunch) {
-        totalMs +=
-          new Date(outPunch.timestamp).getTime() -
-          new Date(inPunch.timestamp).getTime();
-      } else if (inPunch && !outPunch) {
-        totalMs += now.getTime() - new Date(inPunch.timestamp).getTime();
-      }
-    }
-    const netMs = Math.max(0, totalMs - breakMinutes * 60 * 1000);
-    return Math.round((netMs / (1000 * 60 * 60)) * 100) / 100;
-  };
-
-  const liveHours = calculateElapsedHours();
+  // Calculate live elapsed duration across ALL check-in/check-out sessions today
+  const { sessions: todaySessions, totalDurationMs: rawLiveMs } =
+    extractAttendanceSessions(punches, now.getTime());
+  const netLiveMs = Math.max(0, rawLiveMs - breakMinutes * 60 * 1000);
+  const liveDurationHHMM = formatDurationMsToHHMM(netLiveMs);
+  const completedSessionCount = todaySessions.filter((s) => !s.isOngoing).length;
 
   /**
    * Captures current device location ONE TIME when Check-In or Check-Out is clicked.
@@ -604,22 +596,11 @@ export const PunchWidget: React.FC<{
         },
       ];
 
-      // Compute total work hours across all IN/OUT pairs
-      let totalMs = 0;
-      for (let i = 0; i < nextPunches.length; i += 2) {
-        const pIn = nextPunches[i];
-        const pOut = nextPunches[i + 1];
-        if (pIn && pOut) {
-          totalMs +=
-            new Date(pOut.timestamp).getTime() -
-            new Date(pIn.timestamp).getTime();
-        }
-      }
-      const netMs = Math.max(0, totalMs - breakMinutes * 60 * 1000);
-      const computedHours = Math.max(
-        0.1,
-        Math.round((netMs / (1000 * 60 * 60)) * 100) / 100
-      );
+      // Compute exact total work duration across ALL IN/OUT sessions recorded today
+      const { totalDurationMs } = extractAttendanceSessions(nextPunches);
+      const netMs = Math.max(0, totalDurationMs - breakMinutes * 60 * 1000);
+      const computedHours = Math.round((netMs / (1000 * 60 * 60)) * 10000) / 10000;
+      const computedDurationHHMM = formatDurationMsToHHMM(netMs);
 
       const evaluation = PolicyEngine.evaluateAttendanceStatus(
         computedHours,
@@ -655,7 +636,7 @@ export const PunchWidget: React.FC<{
       showToast(
         'info',
         'Checked Out Successfully',
-        `Logged ${computedHours} hrs • Status: ${
+        `Total Work Duration: ${computedDurationHHMM} • Status: ${
           evaluation.status === 'Absent' ? 'Under-reported' : evaluation.status
         } • Check-Out: ${checkOutLocationStatus} (${checkOutDevice.deviceType})`
       );
@@ -725,11 +706,16 @@ export const PunchWidget: React.FC<{
             </div>
             <div className="text-right">
               <div className="text-[10px] uppercase font-bold text-neutral-500">
-                Work Duration
+                Work Duration (HH:MM)
               </div>
               <div className="font-mono text-lg font-extrabold text-emerald-700">
-                {liveHours.toFixed(2)} hrs
+                {liveDurationHHMM}
               </div>
+              {todaySessions.length > 0 && (
+                <div className="text-[10px] text-neutral-500 font-mono">
+                  {todaySessions.length} session{todaySessions.length === 1 ? '' : 's'} today
+                </div>
+              )}
             </div>
           </div>
 
@@ -786,7 +772,11 @@ export const PunchWidget: React.FC<{
               onClick={handleClockIn}
               className="w-full py-3.5 text-sm font-bold shadow-xs cursor-pointer"
             >
-              {isCapturingGps ? 'Checking In...' : 'Check In Now'}
+              {isCapturingGps
+                ? 'Checking In...'
+                : completedSessionCount > 0
+                ? `Check In Again (Session #${completedSessionCount + 1})`
+                : 'Check In Now'}
             </Button>
           ) : (
             <Button
