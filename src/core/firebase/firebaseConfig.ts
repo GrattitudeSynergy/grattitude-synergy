@@ -1072,15 +1072,33 @@ function saveProcessedCloudIds(ids: Set<string>): void {
 
 const processedCloudMessageIds = loadProcessedCloudIds();
 
+async function fetchWithTimeout(
+  url: string,
+  options: RequestInit = {},
+  timeoutMs = 7000
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function sendSingleCloudPacket(packet: Record<string, any>): Promise<boolean> {
   const body = JSON.stringify(packet);
   const maxAttempts = 2;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      const res = await fetch(CLOUD_REALTIME_TOPIC_URL, {
-        method: 'POST',
-        body,
-      });
+      const res = await fetchWithTimeout(
+        CLOUD_REALTIME_TOPIC_URL,
+        {
+          method: 'POST',
+          body,
+        },
+        6000
+      );
       if (res.ok) return true;
       if ((res.status === 429 || res.status >= 500) && attempt < maxAttempts) {
         await new Promise((r) => setTimeout(r, 1200 * attempt));
@@ -1164,7 +1182,8 @@ async function broadcastCloudRealtimePacket(packet: Record<string, any>): Promis
   saveSyncOutbox(currentQueue);
   emitSyncStatus({ state: 'syncing' });
 
-  await flushSyncOutbox();
+  // Flush asynchronously in background so UI writes and app startup NEVER block on slow network
+  void flushSyncOutbox();
 }
 
 function mergeLeaveBalanceRecord(existing: any, incoming: any): any {
@@ -1294,7 +1313,11 @@ async function resolveCloudOuterMessageDetailed(outer: any): Promise<{
 
   if (outer.attachment?.url) {
     try {
-      const attRes = await fetch(outer.attachment.url, { method: 'GET', cache: 'no-store' });
+      const attRes = await fetchWithTimeout(
+        outer.attachment.url,
+        { method: 'GET', cache: 'no-store' },
+        6000
+      );
       if (attRes.status === 429) {
         return { data: null, rateLimited: true };
       }
@@ -1505,12 +1528,13 @@ async function pullCloudEventLog(mode: 'full' | 'incremental' = 'incremental'): 
         mode === 'incremental' && watermark > 0
           ? String(Math.max(1, watermark - 5))
           : 'all';
-      const res = await fetch(
+      const res = await fetchWithTimeout(
         `${CLOUD_REALTIME_TOPIC_URL}/json?poll=1&since=${sinceParam}`,
         {
           method: 'GET',
           cache: 'no-store',
-        }
+        },
+        8000
       );
       if (!res.ok) {
         if (res.status === 429 || res.status >= 500) {
@@ -1856,9 +1880,6 @@ export async function synchronizeWithCentralDatabase(): Promise<void> {
           void (async () => {
             try {
               const outer = JSON.parse(evt.data);
-              if (typeof outer?.time === 'number') {
-                saveLastCloudEventTime(outer.time);
-              }
               if (outer?.id && processedCloudMessageIds.has(outer.id)) {
                 return;
               }

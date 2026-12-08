@@ -53,24 +53,44 @@ export const App: React.FC = () => {
     let unsubEmp: (() => void) | null = null;
     let unsubFiscal: (() => void) | null = null;
 
-    initializeSeedData().then(() => {
+    let mounted = true;
+    const bootDone = () => {
+      if (!mounted) return;
       setBootstrapped(true);
-      unsubAuth = AuthEngine.onAuthStateChanged((user) => {
-        setAuthUser(user);
+      if (!unsubAuth) {
+        unsubAuth = AuthEngine.onAuthStateChanged((user) => {
+          setAuthUser(user);
+        });
+      }
+      if (!unsubEmp) {
+        unsubEmp = FirestoreEngine.subscribeCollection<Employee>(
+          'employees',
+          (items) => {
+            setEmployees(items);
+          }
+        );
+      }
+      if (!unsubFiscal) {
+        unsubFiscal = FiscalService.subscribeFiscalContext((ctx) => {
+          setFiscalYear(ctx.fiscalYear);
+          setQuarter(ctx.quarter);
+        });
+      }
+    };
+
+    const safetyTimer = setTimeout(bootDone, 1200);
+    initializeSeedData()
+      .catch(() => {
+        // Proceed with local cache even if a non-critical seed step fails
+      })
+      .finally(() => {
+        clearTimeout(safetyTimer);
+        bootDone();
       });
-      unsubEmp = FirestoreEngine.subscribeCollection<Employee>(
-        'employees',
-        (items) => {
-          setEmployees(items);
-        }
-      );
-      unsubFiscal = FiscalService.subscribeFiscalContext((ctx) => {
-        setFiscalYear(ctx.fiscalYear);
-        setQuarter(ctx.quarter);
-      });
-    });
 
     return () => {
+      mounted = false;
+      clearTimeout(safetyTimer);
       if (unsubAuth) unsubAuth();
       if (unsubEmp) unsubEmp();
       if (unsubFiscal) unsubFiscal();

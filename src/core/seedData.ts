@@ -1388,7 +1388,9 @@ export async function initializeSeedData(): Promise<void> {
             fiscalYear: 'FY 2026-27',
             updatedAt: sc.updatedAt || nowIso,
           };
-          await FirestoreEngine.setDocument('perform_scorecards', newId, migrated);
+          await FirestoreEngine.setDocument('perform_scorecards', newId, migrated, {
+            skipCloudPush: true,
+          });
         }
         if (newId !== sc.id) {
           await FirestoreEngine.deleteDocument('perform_scorecards', sc.id);
@@ -1400,10 +1402,15 @@ export async function initializeSeedData(): Promise<void> {
     const allComments = await FirestoreEngine.getCollection<any>('perform_comments');
     for (const c of allComments) {
       if (c && String(c.scorecardId || '').includes('FY 2025-26')) {
-        await FirestoreEngine.setDocument('perform_comments', c.id, {
-          ...c,
-          scorecardId: String(c.scorecardId).replace(/FY 2025-26/g, 'FY 2026-27'),
-        });
+        await FirestoreEngine.setDocument(
+          'perform_comments',
+          c.id,
+          {
+            ...c,
+            scorecardId: String(c.scorecardId).replace(/FY 2025-26/g, 'FY 2026-27'),
+          },
+          { skipCloudPush: true }
+        );
       }
     }
 
@@ -1412,11 +1419,16 @@ export async function initializeSeedData(): Promise<void> {
       const docs = await FirestoreEngine.getCollection<any>(col);
       for (const d of docs) {
         if (d && (d.fiscalYear === 'FY 2025-26' || d.fiscalYear === '2025-26')) {
-          await FirestoreEngine.setDocument(col, d.id, {
-            ...d,
-            fiscalYear: 'FY 2026-27',
-            updatedAt: d.updatedAt || nowIso,
-          });
+          await FirestoreEngine.setDocument(
+            col,
+            d.id,
+            {
+              ...d,
+              fiscalYear: 'FY 2026-27',
+              updatedAt: d.updatedAt || nowIso,
+            },
+            { skipCloudPush: true }
+          );
         }
       }
     }
@@ -1427,13 +1439,18 @@ export async function initializeSeedData(): Promise<void> {
       'fiscal_settings'
     );
     if (!activeFiscal || activeFiscal.fiscalYear === 'FY 2025-26') {
-      await FirestoreEngine.setDocument('app_settings', 'fiscal_settings', {
-        id: 'fiscal_settings',
-        fiscalYear: 'FY 2026-27',
-        quarter: activeFiscal?.quarter || 'Q1',
-        updatedAt: nowIso,
-        updatedBy: 'EMP-001',
-      });
+      await FirestoreEngine.setDocument(
+        'app_settings',
+        'fiscal_settings',
+        {
+          id: 'fiscal_settings',
+          fiscalYear: 'FY 2026-27',
+          quarter: activeFiscal?.quarter || 'Q1',
+          updatedAt: nowIso,
+          updatedBy: 'EMP-001',
+        },
+        { skipCloudPush: true }
+      );
     }
     try {
       const localFiscalRaw = localStorage.getItem('gs_active_fiscal_context_v1');

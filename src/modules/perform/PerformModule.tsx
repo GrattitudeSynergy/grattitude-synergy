@@ -169,6 +169,17 @@ export const PerformModule: React.FC<{
     };
   }, []);
 
+  const currentNormId = PermissionsService.normalizeEmpId(currentEmployee.id);
+  const currentNormEcode = PermissionsService.normalizeEmpId(currentEmployee.ecode);
+  const matchesCurrentEmployeeScorecard = (sc: PerformScorecard): boolean => {
+    const scIdNorm = PermissionsService.normalizeEmpId(sc.employeeId);
+    const scEcNorm = PermissionsService.normalizeEmpId(sc.employeeEcode);
+    return (
+      (scIdNorm !== '' && (scIdNorm === currentNormId || scIdNorm === currentNormEcode)) ||
+      (scEcNorm !== '' && (scEcNorm === currentNormId || scEcNorm === currentNormEcode))
+    );
+  };
+
   // Filter assigned & released scorecards for current fiscal cycle (exclude unassigned Admin drafts and reversed releases)
   const cycleScorecards = scorecards.filter(
     (sc) =>
@@ -179,7 +190,9 @@ export const PerformModule: React.FC<{
   );
 
   const myScorecardId = `${currentEmployee.id}_${fiscalYear}_${quarter}`;
-  const myScorecard = cycleScorecards.find((sc) => sc.id === myScorecardId);
+  const myScorecard =
+    cycleScorecards.find((sc) => sc.id === myScorecardId) ||
+    cycleScorecards.find((sc) => matchesCurrentEmployeeScorecard(sc));
 
   /**
    * Initialize 15-KPI Scorecard for any non-intern employee (Levels 1 to 5)
@@ -697,7 +710,7 @@ export const PerformModule: React.FC<{
               (sc) =>
                 !sc.isAdminDraft &&
                 sc.kpiReleased !== false &&
-                sc.employeeId === currentEmployee.id &&
+                matchesCurrentEmployeeScorecard(sc) &&
                 sc.fiscalYear === fiscalYear
             );
             const annualWeightedScore =
@@ -767,20 +780,39 @@ export const PerformModule: React.FC<{
           })()}
 
           {!myScorecard ? (
-            <EmptyState
-              title={`No Active Scorecard for ${fiscalYear} (${quarter})`}
-              description={`Initialize your Level ${currentEmployee.level} 15-KPI appraisal matrix (100% total weightage) from the pre-seeded Master KPI Catalog.`}
-              icon={<Sparkles className="w-6 h-6 text-sky-600" />}
-              action={
-                <Button
-                  variant="primary"
-                  icon={<Target className="w-4 h-4" />}
-                  onClick={() => initializeScorecardForEmployee(currentEmployee)}
-                >
-                  Initialize My 15-KPI Scorecard ({fiscalYear} {quarter})
-                </Button>
-              }
-            />
+            (() => {
+              const releasedQuartersForMe = scorecards
+                .filter(
+                  (sc) =>
+                    !sc.isAdminDraft &&
+                    sc.kpiReleased !== false &&
+                    matchesCurrentEmployeeScorecard(sc) &&
+                    sc.fiscalYear === fiscalYear
+                )
+                .map((sc) => sc.quarter);
+              return (
+                <EmptyState
+                  title={`No Active Scorecard for ${fiscalYear} (${quarter})`}
+                  description={
+                    releasedQuartersForMe.length > 0
+                      ? `Your KPIs have been released for ${releasedQuartersForMe.join(
+                          ', '
+                        )} (${fiscalYear}). Switch the Fiscal Quarter selector in the top bar to view your released KPIs, or initialize ${quarter} below.`
+                      : `Initialize your Level ${currentEmployee.level} 15-KPI appraisal matrix (100% total weightage) from the pre-seeded Master KPI Catalog.`
+                  }
+                  icon={<Sparkles className="w-6 h-6 text-sky-600" />}
+                  action={
+                    <Button
+                      variant="primary"
+                      icon={<Target className="w-4 h-4" />}
+                      onClick={() => initializeScorecardForEmployee(currentEmployee)}
+                    >
+                      Initialize My 15-KPI Scorecard ({fiscalYear} {quarter})
+                    </Button>
+                  }
+                />
+              );
+            })()
           ) : (
             <>
               {/* Scorecard Summary Header */}
