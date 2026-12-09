@@ -110,6 +110,33 @@ export const KpiAssignmentPanel: React.FC<{
   const [reversingQuarter, setReversingQuarter] = useState<Quarter | null>(null);
   const [confirmReverseQuarter, setConfirmReverseQuarter] =
     useState<Quarter | null>(null);
+  const [syncingReleasedKpis, setSyncingReleasedKpis] = useState(false);
+
+  const handleSyncAllReleasedKpisToCloud = async () => {
+    setSyncingReleasedKpis(true);
+    try {
+      const releasedSheets = scorecards.filter(
+        (sc) => !sc.isAdminDraft && sc.kpiReleased !== false && sc.fiscalYear === fiscalYear
+      );
+      for (const sc of releasedSheets) {
+        await FirestoreEngine.setDocument('perform_scorecards', sc.id, {
+          ...sc,
+          updatedAt: new Date().toISOString(),
+        });
+      }
+      await FirestoreEngine.setDocument('perform_config', 'quarterly_weightage', {
+        ...quarterlyWeights,
+        updatedAt: new Date().toISOString(),
+      });
+      showToast(
+        'success',
+        'Released KPIs Synced to All Employees',
+        `Broadcasted ${releasedSheets.length} released KPI sheet(s) for ${fiscalYear} using inline sync so every employee sees them immediately.`
+      );
+    } finally {
+      setSyncingReleasedKpis(false);
+    }
+  };
 
   const [selectedEmpId, setSelectedEmpId] = useState<string>('');
   const [fiscalYear, setFiscalYear] = useState<string>(defaultFiscalYear);
@@ -1046,6 +1073,19 @@ export const KpiAssignmentPanel: React.FC<{
           </div>
         }
         subtitle="Select an employee and quarter to view, assign, and edit their KPI sheet. Sheets are prefilled from the employee's level-based KPI template."
+        action={
+          <Button
+            size="sm"
+            variant="outline"
+            icon={<Send className="w-3.5 h-3.5" />}
+            disabled={syncingReleasedKpis}
+            onClick={handleSyncAllReleasedKpisToCloud}
+          >
+            {syncingReleasedKpis
+              ? 'Syncing Released KPIs...'
+              : `Sync All Released KPIs (${fiscalYear}) to Employees`}
+          </Button>
+        }
       >
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
           <div className="md:col-span-2">

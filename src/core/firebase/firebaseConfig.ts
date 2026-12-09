@@ -1086,8 +1086,78 @@ async function fetchWithTimeout(
   }
 }
 
+const INLINE_CHUNK_THRESHOLD_BYTES = 3400;
+const INLINE_CHUNK_MAX_BYTES = 28000;
+const INLINE_CHUNK_SIZE = 3000;
+
+const incomingChunkBuffer = new Map<
+  string,
+  { total: number; parts: Map<number, string>; updatedAt: number }
+>();
+
+function handlePossibleChunkPacket(parsed: any): any | null {
+  if (!parsed || typeof parsed !== 'object') return null;
+  if (parsed.type !== 'CHUNK_PACKET' || !parsed.transferId) {
+    return parsed;
+  }
+  const transferId = String(parsed.transferId);
+  const index = Number(parsed.index);
+  const total = Number(parsed.total);
+  const chunk = typeof parsed.chunk === 'string' ? parsed.chunk : '';
+  if (!Number.isInteger(index) || !Number.isInteger(total) || total <= 0 || index < 0 || index >= total) {
+    return null;
+  }
+  let entry = incomingChunkBuffer.get(transferId);
+  if (!entry) {
+    entry = { total, parts: new Map<number, string>(), updatedAt: Date.now() };
+    incomingChunkBuffer.set(transferId, entry);
+  }
+  entry.parts.set(index, chunk);
+  entry.updatedAt = Date.now();
+
+  if (entry.parts.size === entry.total) {
+    let fullStr = '';
+    for (let i = 0; i < entry.total; i++) {
+      fullStr += entry.parts.get(i) || '';
+    }
+    incomingChunkBuffer.delete(transferId);
+    try {
+      return JSON.parse(fullStr);
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 async function sendSingleCloudPacket(packet: Record<string, any>): Promise<boolean> {
   const body = JSON.stringify(packet);
+
+  // Packets between 3.4 KB and 28 KB (e.g. 15-KPI scorecards ~8 KB) are sent as inline
+  // <=3 KB chunks so ntfy.sh keeps them inline (12h retention, zero 3h attachment expiry,
+  // and zero /file/ 429 rate-limit failures on shared office Wi-Fi).
+  if (
+    packet.type !== 'CHUNK_PACKET' &&
+    body.length > INLINE_CHUNK_THRESHOLD_BYTES &&
+    body.length <= INLINE_CHUNK_MAX_BYTES
+  ) {
+    const transferId = `chk_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const total = Math.ceil(body.length / INLINE_CHUNK_SIZE);
+    for (let i = 0; i < total; i++) {
+      const chunkPacket = {
+        type: 'CHUNK_PACKET',
+        transferId,
+        index: i,
+        total,
+        chunk: body.slice(i * INLINE_CHUNK_SIZE, (i + 1) * INLINE_CHUNK_SIZE),
+        clientId: packet.clientId || SYNC_CLIENT_ID,
+      };
+      const ok = await sendSingleCloudPacket(chunkPacket);
+      if (!ok) return false;
+    }
+    return true;
+  }
+
   const maxAttempts = 2;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
@@ -1345,8 +1415,66 @@ async function resolveCloudOuterMessage(outer: any): Promise<any | null> {
   return res.data;
 }
 
+let lastAdminSyncBroadcastAt = 0;
+
+function handleIncomingSyncRequestIfAdmin(): void {
+  const empMap = readLocalCollection<any>('employees');
+  if (!isSessionUserStrictAdmin(empMap)) return;
+  const now = Date.now();
+  if (now - lastAdminSyncBroadcastAt < 45000) return;
+  lastAdminSyncBroadcastAt = now;
+
+  // Re-broadcast active released KPI scorecards (inline-chunked), quarterly weightages,
+  // and Leave Calculation Summary documents so employees on other devices get fresh copies.
+  const scorecardsMap = readLocalCollection<any>('perform_scorecards');
+  Object.values(scorecardsMap).forEach((sc: any) => {
+    if (sc && !sc.isAdminDraft && sc.kpiReleased !== false && sc.id) {
+      void broadcastCloudRealtimePacket({
+        type: 'DOC_MUTATION',
+        action: 'set',
+        collectionName: 'perform_scorecards',
+        docId: sc.id,
+        data: sc,
+        timestamp: sc._syncedAt || sc.updatedAt || new Date().toISOString(),
+      });
+    }
+  });
+
+  const configMap = readLocalCollection<any>('perform_config');
+  if (configMap['quarterly_weightage']) {
+    const qw = configMap['quarterly_weightage'];
+    void broadcastCloudRealtimePacket({
+      type: 'DOC_MUTATION',
+      action: 'set',
+      collectionName: 'perform_config',
+      docId: 'quarterly_weightage',
+      data: qw,
+      timestamp: qw._syncedAt || qw.updatedAt || new Date().toISOString(),
+    });
+  }
+
+  const docsMap = readLocalCollection<any>('showup_documents');
+  Object.values(docsMap).forEach((docItem: any) => {
+    if (docItem && docItem.category === 'Leave Calculation Summary' && docItem.id) {
+      void broadcastCloudRealtimePacket({
+        type: 'DOC_MUTATION',
+        action: 'set',
+        collectionName: 'showup_documents',
+        docId: docItem.id,
+        data: docItem,
+        timestamp: docItem._syncedAt || docItem.uploadedAt || new Date().toISOString(),
+      });
+    }
+  });
+}
+
 function applyIncomingPacketToLocal(payload: any): void {
   if (!payload || typeof payload !== 'object') return;
+
+  if (payload.type === 'SYNC_REQUEST') {
+    handleIncomingSyncRequestIfAdmin();
+    return;
+  }
 
   if (payload.type === 'DOC_MUTATION' && payload.collectionName && payload.docId) {
     const { action, collectionName, docId, data } = payload;
@@ -1607,11 +1735,13 @@ async function pullCloudEventLog(mode: 'full' | 'incremental' = 'incremental'): 
       let processedIdsChanged = false;
 
       // Pass 1: Apply all inline messages immediately (0 extra network requests)
+      // Includes automatic reassembly of inline CHUNK_PACKET messages (e.g. KPI scorecards)
       for (const outer of inlineMessages) {
         try {
           const parsed = JSON.parse(outer.message);
-          if (parsed && typeof parsed === 'object') {
-            applyIncomingPacketToLocal(parsed);
+          const resolved = handlePossibleChunkPacket(parsed);
+          if (resolved && typeof resolved === 'object' && resolved.clientId !== SYNC_CLIENT_ID) {
+            applyIncomingPacketToLocal(resolved);
           }
         } catch {
           // Ignore malformed inline message
@@ -1884,7 +2014,8 @@ export async function synchronizeWithCentralDatabase(): Promise<void> {
                 return;
               }
               if (outer?.event === 'message' && (outer?.message || outer?.attachment?.url)) {
-                const inner = await resolveCloudOuterMessage(outer);
+                const rawInner = await resolveCloudOuterMessage(outer);
+                const inner = handlePossibleChunkPacket(rawInner);
                 if (inner) {
                   if (inner.clientId !== SYNC_CLIENT_ID) {
                     applyIncomingPacketToLocal(inner);
@@ -1897,6 +2028,9 @@ export async function synchronizeWithCentralDatabase(): Promise<void> {
                     state: loadSyncOutbox().length > 0 ? 'syncing' : 'live',
                     lastSyncedAt: new Date().toISOString(),
                   });
+                } else if (rawInner?.type === 'CHUNK_PACKET' && outer.id) {
+                  processedCloudMessageIds.add(outer.id);
+                  saveProcessedCloudIds(processedCloudMessageIds);
                 }
               }
             } catch {
@@ -2086,6 +2220,15 @@ export const FirestoreEngine = {
 
   async forceCloudSync(): Promise<void> {
     emitSyncStatus({ state: 'syncing' });
+    const empMap = readLocalCollection<any>('employees');
+    if (!isSessionUserStrictAdmin(empMap)) {
+      // Ask any online Admin browser to refresh released KPIs & Leave Summary PDFs if older attachments expired
+      void sendSingleCloudPacket({
+        type: 'SYNC_REQUEST',
+        clientId: SYNC_CLIENT_ID,
+        timestamp: new Date().toISOString(),
+      });
+    }
     await flushSyncOutbox();
     memoryCollectionStore.clear();
     await pullCloudEventLog('full');
