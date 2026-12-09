@@ -1375,30 +1375,45 @@ async function pullFromSupabase(
     }
     try {
       const lastIso = loadSupabaseLastSyncIso();
-      let queryBuilder = sb
-        .from(PORTAL_DOCUMENTS_TABLE)
-        .select('collection_name, doc_id, data, deleted, updated_at')
-        .order('updated_at', { ascending: true });
+      const overlapIso =
+        mode === 'incremental' && lastIso
+          ? new Date(Math.max(0, new Date(lastIso).getTime() - 5000)).toISOString()
+          : null;
 
-      if (mode === 'incremental' && lastIso) {
-        // Subtract 5 seconds overlap so simultaneous writes are never missed
-        const overlapIso = new Date(
-          Math.max(0, new Date(lastIso).getTime() - 5000)
-        ).toISOString();
-        queryBuilder = queryBuilder.gte('updated_at', overlapIso);
-      }
-
-      const { data, error } = await queryBuilder;
-      if (error) {
-        emitSyncStatus({ state: 'reconnecting' });
-        return;
-      }
-
-      const rows = (data || []) as PortalDocumentRow[];
+      // Paginate through all matching rows so Supabase's 1,000-row PostgREST cap never truncates data
+      const PAGE_SIZE = 500;
       const remoteKeys = new Set<string>();
-      for (const row of rows) {
-        remoteKeys.add(`${row.collection_name}:${row.doc_id}`);
-        applySupabaseRowToLocal(row);
+      let offset = 0;
+
+      while (true) {
+        let queryBuilder = sb
+          .from(PORTAL_DOCUMENTS_TABLE)
+          .select('collection_name, doc_id, data, deleted, updated_at')
+          .order('updated_at', { ascending: true })
+          .order('collection_name', { ascending: true })
+          .order('doc_id', { ascending: true })
+          .range(offset, offset + PAGE_SIZE - 1);
+
+        if (overlapIso) {
+          queryBuilder = queryBuilder.gte('updated_at', overlapIso);
+        }
+
+        const { data, error } = await queryBuilder;
+        if (error) {
+          emitSyncStatus({ state: 'reconnecting' });
+          return;
+        }
+
+        const rows = (data || []) as PortalDocumentRow[];
+        for (const row of rows) {
+          remoteKeys.add(`${row.collection_name}:${row.doc_id}`);
+          applySupabaseRowToLocal(row);
+        }
+
+        if (rows.length < PAGE_SIZE) {
+          break;
+        }
+        offset += PAGE_SIZE;
       }
 
       if (mode === 'full') {
