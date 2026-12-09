@@ -831,13 +831,13 @@ export const PerformModule: React.FC<{
       : []),
   ];
 
-  // Team scorecards for Manager Team Hub
+  // Team scorecards for Manager Team Hub (direct reports only — never expose a manager's own reviewed scorecard here)
   const teamScorecards = cycleScorecards.filter((sc) => {
     const isDirectReport =
       isAdmin ||
       isCEO ||
-      sc.reportingManagerId === currentEmployee.id ||
-      sc.employeeId === currentEmployee.id;
+      (sc.reportingManagerId === currentEmployee.id &&
+        sc.employeeId !== currentEmployee.id);
     const matchesStage =
       managerStageFilter === 'ALL' || sc.status === managerStageFilter;
     return isDirectReport && matchesStage;

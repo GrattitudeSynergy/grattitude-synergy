@@ -1,6 +1,12 @@
 import React from 'react';
 import { GitBranch, Users, Award } from 'lucide-react';
 import { Card, Badge } from '../../core/components/DesignSystem';
+import {
+  MAX_SCORE,
+  calculateRoleWeightedScore,
+  formatScoreOutOf5,
+} from './scoringEngine';
+import { getLifecycleLabel } from './lifecycleEngine';
 import type { Employee, PerformScorecard } from '../../core/types';
 
 export const PerformOrgHierarchy: React.FC<{
@@ -58,14 +64,31 @@ export const PerformOrgHierarchy: React.FC<{
               <Badge variant="info">Intern Enablement Track</Badge>
             ) : sc ? (
               <>
-                <Badge variant="info">{sc.status}</Badge>
-                <Badge variant="success">
-                  <Award className="w-3 h-3" />
-                  {sc.totalWeightedScore.toFixed(1)}% ({sc.grade})
+                <Badge
+                  variant={
+                    sc.status === 'Final Evaluation Released'
+                      ? 'success'
+                      : 'info'
+                  }
+                >
+                  {getLifecycleLabel(sc.status)}
                 </Badge>
+                {sc.status === 'Final Evaluation Released' && (
+                  <Badge variant="success">
+                    <Award className="w-3 h-3" />
+                    {formatScoreOutOf5(
+                      calculateRoleWeightedScore(sc.items, 'ceo', sc.status) ||
+                        (sc.totalWeightedScore <= MAX_SCORE
+                          ? sc.totalWeightedScore
+                          : sc.totalWeightedScore / 20),
+                      2
+                    )}{' '}
+                    ({sc.grade})
+                  </Badge>
+                )}
               </>
             ) : (
-              <Badge variant="neutral">Scorecard Not Initialized</Badge>
+              <Badge variant="neutral">Scorecard Not Released</Badge>
             )}
             {reports.length > 0 && (
               <Badge variant="warning">
