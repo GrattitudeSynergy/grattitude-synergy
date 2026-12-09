@@ -75,12 +75,16 @@ export const DocumentVaultView: React.FC<{
     currentEmployee.ecode
   );
 
+  const firstNonAdminEmpId =
+    employees.find((e) => e.id !== 'EMP-001' && e.id !== 'ACC-001')?.id ||
+    currentEmployee.id;
+
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState<DocumentCategory>(
     'Education Certificates'
   );
   const [targetEmployeeId, setTargetEmployeeId] = useState<string>(
-    isAdmin ? 'ALL_EMPLOYEES' : currentEmployee.id
+    isAdmin ? firstNonAdminEmpId : currentEmployee.id
   );
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [fileError, setFileError] = useState('');
@@ -111,11 +115,11 @@ export const DocumentVaultView: React.FC<{
     }
   };
 
-  const handlePublishToAllEmployees = async (docItem: ShowupDocument) => {
+  // Re-broadcasts a document to the cloud while STRICTLY preserving its assigned employeeId
+  // so individual Leave Summary PDFs remain visible ONLY to that employee (and Admin).
+  const handleResyncDocument = async (docItem: ShowupDocument) => {
     const updatedDoc: ShowupDocument = {
       ...docItem,
-      employeeId: 'ALL_EMPLOYEES',
-      employeeName: 'All Employees',
       status: 'Verified',
       verifiedBy: currentEmployee.name,
       verifiedAt: new Date().toISOString(),
@@ -123,16 +127,16 @@ export const DocumentVaultView: React.FC<{
     };
     await FirestoreEngine.setDocument('showup_documents', docItem.id, updatedDoc);
     await AuditService.log({
-      action: 'DOCUMENT_REPUBLISHED_ALL',
+      action: 'DOCUMENT_RESYNCED',
       actor: currentEmployee,
       targetId: docItem.id,
       targetType: 'ShowupDocument',
-      details: `Re-published "${docItem.title}" (${docItem.fileName}) to All Employees.`,
+      details: `Re-synced "${docItem.title}" (${docItem.fileName}) strictly for ${docItem.employeeName}.`,
     });
     showToast(
       'success',
-      'Published to All Employees',
-      `"${docItem.title}" has been synced for all employees.`
+      'Document Re-Synced',
+      `"${docItem.title}" re-synced strictly for ${docItem.employeeName}.`
     );
   };
 
@@ -148,37 +152,18 @@ export const DocumentVaultView: React.FC<{
     void FirestoreEngine.broadcastDeletedDocs('showup_documents');
   }, [isAdmin]);
 
-  // Retroactively repair any Leave Calculation Summary documents previously uploaded
-  // under Admin's own ID ('EMP-001') so they are visible and synced to ALL_EMPLOYEES.
-  useEffect(() => {
-    if (!isAdmin || documents.length === 0) return;
-    const misplaced = documents.filter(
-      (d) =>
-        d.category === 'Leave Calculation Summary' &&
-        (!d.employeeId || d.employeeId === 'EMP-001')
-    );
-    if (misplaced.length === 0) return;
-    misplaced.forEach((docItem) => {
-      void FirestoreEngine.setDocument('showup_documents', docItem.id, {
-        ...docItem,
-        employeeId: 'ALL_EMPLOYEES',
-        employeeName: 'All Employees',
-        status: 'Verified',
-      });
-    });
-  }, [isAdmin, documents]);
-
+  // Strict per-employee visibility:
+  // - Admin can view all documents.
+  // - Each employee can view ONLY documents assigned to their own employeeId/ecode
+  //   (or explicitly marked ALL_EMPLOYEES by Admin).
   const canEmployeeViewDoc = (d: ShowupDocument): boolean => {
     if (isAdmin) return true;
     if (d.employeeId === 'ALL_EMPLOYEES') return true;
-    if (
-      d.category === 'Leave Calculation Summary' &&
-      (!d.employeeId || d.employeeId === 'EMP-001')
-    ) {
-      return true;
-    }
     const docEmpNorm = PermissionsService.normalizeEmpId(d.employeeId);
-    return docEmpNorm === currentNormId || docEmpNorm === currentNormEcode;
+    return (
+      docEmpNorm !== '' &&
+      (docEmpNorm === currentNormId || docEmpNorm === currentNormEcode)
+    );
   };
 
   const visibleDocs = documents.filter((d) => {
@@ -221,7 +206,7 @@ export const DocumentVaultView: React.FC<{
     setReplacingDoc(null);
     setCategory('Leave Calculation Summary');
     setTitle('Finalized Leave Calculation Summary (FY 2026-27)');
-    setTargetEmployeeId('ALL_EMPLOYEES');
+    setTargetEmployeeId(firstNonAdminEmpId);
     setSelectedFile(null);
     setFileError('');
     setUploadOpen(true);
@@ -530,9 +515,7 @@ export const DocumentVaultView: React.FC<{
                   {d.title}
                 </td>
                 <td className="px-4 py-3 text-xs text-neutral-700">
-                  {d.employeeId === 'ALL_EMPLOYEES' ||
-                  (d.category === 'Leave Calculation Summary' &&
-                    (!d.employeeId || d.employeeId === 'EMP-001')) ? (
+                  {d.employeeId === 'ALL_EMPLOYEES' ? (
                     <Badge variant="success">All Employees</Badge>
                   ) : (
                     d.employeeName
@@ -609,9 +592,9 @@ export const DocumentVaultView: React.FC<{
                           size="xs"
                           variant="primary"
                           icon={<Upload className="w-3 h-3" />}
-                          onClick={() => handlePublishToAllEmployees(d)}
+                          onClick={() => handleResyncDocument(d)}
                         >
-                          Sync to All
+                          Re-sync
                         </Button>
                       )}
                       <Button
@@ -689,8 +672,8 @@ export const DocumentVaultView: React.FC<{
               onChange={(e) => {
                 const nextCat = e.target.value as DocumentCategory;
                 setCategory(nextCat);
-                if (isAdmin && nextCat === 'Leave Calculation Summary') {
-                  setTargetEmployeeId('ALL_EMPLOYEES');
+                if (isAdmin && nextCat === 'Leave Calculation Summary' && targetEmployeeId === 'ALL_EMPLOYEES') {
+                  setTargetEmployeeId(firstNonAdminEmpId);
                 }
               }}
               className="w-full px-3 py-2 text-xs font-bold border border-neutral-300 rounded-lg bg-white"

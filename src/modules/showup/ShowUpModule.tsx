@@ -845,14 +845,11 @@ export const ShowUpModule: React.FC<{
   const visibleDocumentsCount = documents.filter((d) => {
     if (isAdmin) return true;
     if (d.employeeId === 'ALL_EMPLOYEES') return true;
-    if (
-      d.category === 'Leave Calculation Summary' &&
-      (!d.employeeId || d.employeeId === 'EMP-001')
-    ) {
-      return true;
-    }
     const docEmpNorm = PermissionsService.normalizeEmpId(d.employeeId);
-    return docEmpNorm === currentNormId || docEmpNorm === currentNormEcode;
+    return (
+      docEmpNorm !== '' &&
+      (docEmpNorm === currentNormId || docEmpNorm === currentNormEcode)
+    );
   }).length;
 
   const tabs = isAccountsProfile

@@ -190,14 +190,12 @@ export const MyProfilePage: React.FC<{
   const targetNormEcode = PermissionsService.normalizeEmpId(targetEmployee.ecode);
   const empDocuments = documents.filter((d) => {
     if (d.employeeId === 'ALL_EMPLOYEES') return true;
-    if (
-      d.category === 'Leave Calculation Summary' &&
-      (!d.employeeId || d.employeeId === 'EMP-001')
-    ) {
-      return true;
-    }
     const docNorm = PermissionsService.normalizeEmpId(d.employeeId);
-    return docNorm === targetNormId || (targetNormEcode !== '' && docNorm === targetNormEcode);
+    return (
+      docNorm !== '' &&
+      (docNorm === targetNormId ||
+        (targetNormEcode !== '' && docNorm === targetNormEcode))
+    );
   });
 
   const handleDownloadProfileDoc = (d: ShowupDocument) => {
