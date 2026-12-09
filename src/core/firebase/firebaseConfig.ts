@@ -24,6 +24,12 @@ import {
   type Auth,
   type User,
 } from 'firebase/auth';
+import {
+  supabase,
+  isSupabaseConfigured,
+  PORTAL_DOCUMENTS_TABLE,
+  type PortalDocumentRow,
+} from '../supabase/supabaseClient';
 
 // ============================================================================
 // FIREBASE CONFIGURATION & CENTRAL CLOUD MULTI-DEVICE REAL-TIME SYNC ENGINE
@@ -1130,7 +1136,360 @@ function handlePossibleChunkPacket(parsed: any): any | null {
   return null;
 }
 
+const SUPABASE_LAST_SYNC_ISO_KEY = 'gs_supabase_last_sync_iso_v1';
+const SUPABASE_INITIAL_UPLOAD_KEY = 'gs_supabase_initial_upload_v1';
+const SUPABASE_AUTH_COLLECTION = '__auth_accounts__';
+let supabaseRealtimeChannel: any = null;
+let supabasePullInFlight: Promise<void> = Promise.resolve();
+
+function loadSupabaseLastSyncIso(): string | null {
+  try {
+    return localStorage.getItem(SUPABASE_LAST_SYNC_ISO_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function saveSupabaseLastSyncIso(iso: string): void {
+  if (!iso) return;
+  try {
+    const prev = localStorage.getItem(SUPABASE_LAST_SYNC_ISO_KEY);
+    if (!prev || iso > prev) {
+      localStorage.setItem(SUPABASE_LAST_SYNC_ISO_KEY, iso);
+    }
+  } catch {
+    // Ignore
+  }
+}
+
+function applySupabaseRowToLocal(row: PortalDocumentRow): void {
+  if (!row || !row.collection_name || !row.doc_id) return;
+  if (row.updated_at) {
+    saveSupabaseLastSyncIso(row.updated_at);
+  }
+
+  if (row.collection_name === SUPABASE_AUTH_COLLECTION) {
+    if (!row.deleted && row.data && typeof row.data === 'object') {
+      applyIncomingPacketToLocal({
+        type: 'AUTH_ACCOUNT_UPSERT',
+        emailKey: row.doc_id,
+        account: row.data,
+        timestamp: row.updated_at || new Date().toISOString(),
+      });
+    }
+    return;
+  }
+
+  if (row.deleted) {
+    applyIncomingPacketToLocal({
+      type: 'DOC_MUTATION',
+      action: 'delete',
+      collectionName: row.collection_name,
+      docId: row.doc_id,
+      timestamp: row.updated_at || new Date().toISOString(),
+    });
+    return;
+  }
+
+  if (row.data && typeof row.data === 'object') {
+    applyIncomingPacketToLocal({
+      type: 'DOC_MUTATION',
+      action: 'set',
+      collectionName: row.collection_name,
+      docId: row.doc_id,
+      data: row.data,
+      timestamp: row.updated_at || new Date().toISOString(),
+    });
+  }
+}
+
+async function writePacketToSupabase(packet: Record<string, any>): Promise<boolean> {
+  if (!supabase) return false;
+  const nowIso = packet.timestamp || new Date().toISOString();
+
+  try {
+    if (packet.type === 'DOC_MUTATION' && packet.collectionName && packet.docId) {
+      const colName = String(packet.collectionName);
+      const docId = String(packet.docId);
+
+      if (packet.action === 'delete') {
+        const { error } = await supabase.from(PORTAL_DOCUMENTS_TABLE).upsert(
+          {
+            collection_name: colName,
+            doc_id: docId,
+            data: {},
+            deleted: true,
+            updated_at: nowIso,
+          },
+          { onConflict: 'collection_name,doc_id' }
+        );
+        return !error;
+      }
+
+      // For `update`, read the full merged local record so Supabase always stores complete JSON
+      let fullData = packet.data;
+      if (packet.action === 'update') {
+        const localMap = readLocalCollection<any>(colName);
+        if (localMap[docId]) {
+          fullData = { ...localMap[docId], ...(packet.data || {}), id: docId };
+        }
+      }
+
+      const { error } = await supabase.from(PORTAL_DOCUMENTS_TABLE).upsert(
+        {
+          collection_name: colName,
+          doc_id: docId,
+          data: fullData || {},
+          deleted: false,
+          updated_at: nowIso,
+        },
+        { onConflict: 'collection_name,doc_id' }
+      );
+      return !error;
+    }
+
+    if (packet.type === 'AUTH_ACCOUNT_UPSERT' && packet.emailKey && packet.account) {
+      const { error } = await supabase.from(PORTAL_DOCUMENTS_TABLE).upsert(
+        {
+          collection_name: SUPABASE_AUTH_COLLECTION,
+          doc_id: String(packet.emailKey).toLowerCase(),
+          data: packet.account,
+          deleted: false,
+          updated_at: nowIso,
+        },
+        { onConflict: 'collection_name,doc_id' }
+      );
+      return !error;
+    }
+
+    if (
+      packet.type === 'SYNC_DELETED_DOCS' &&
+      packet.collectionName &&
+      Array.isArray(packet.deletedIds) &&
+      packet.deletedIds.length > 0
+    ) {
+      const colName = String(packet.collectionName);
+      const rows = packet.deletedIds
+        .map((id: any) => String(id || '').trim())
+        .filter(Boolean)
+        .map((docId: string) => ({
+          collection_name: colName,
+          doc_id: docId,
+          data: {},
+          deleted: true,
+          updated_at: nowIso,
+        }));
+      if (rows.length === 0) return true;
+      const { error } = await supabase
+        .from(PORTAL_DOCUMENTS_TABLE)
+        .upsert(rows, { onConflict: 'collection_name,doc_id' });
+      return !error;
+    }
+
+    // SYNC_REQUEST is not needed when Supabase Postgres holds all data permanently
+    if (packet.type === 'SYNC_REQUEST') {
+      return true;
+    }
+
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function migrateExistingLocalDataToSupabaseOnce(
+  existingRemoteKeys: Set<string>
+): Promise<void> {
+  if (!supabase) return;
+  try {
+    if (localStorage.getItem(SUPABASE_INITIAL_UPLOAD_KEY) === 'done') return;
+  } catch {
+    return;
+  }
+
+  const nowIso = new Date().toISOString();
+  const deletedDocs = getDeletedDocsMap();
+  const rowsToUpload: PortalDocumentRow[] = [];
+
+  for (const colName of ALL_COLLECTION_NAMES) {
+    const localMap = readLocalCollection<any>(colName);
+    for (const [docId, docData] of Object.entries(localMap)) {
+      if (!docData || deletedDocs[`${colName}:${docId}`]) continue;
+      const key = `${colName}:${docId}`;
+      if (existingRemoteKeys.has(key)) continue;
+      rowsToUpload.push({
+        collection_name: colName,
+        doc_id: docId,
+        data: { ...docData, id: docId, _syncedAt: docData._syncedAt || docData.updatedAt || nowIso },
+        deleted: false,
+        updated_at: docData._syncedAt || docData.updatedAt || nowIso,
+      });
+    }
+  }
+
+  const accounts = getStoredAccounts();
+  for (const [emailKey, acc] of Object.entries(accounts)) {
+    if (!acc) continue;
+    const key = `${SUPABASE_AUTH_COLLECTION}:${emailKey.toLowerCase()}`;
+    if (existingRemoteKeys.has(key)) continue;
+    rowsToUpload.push({
+      collection_name: SUPABASE_AUTH_COLLECTION,
+      doc_id: emailKey.toLowerCase(),
+      data: acc,
+      deleted: false,
+      updated_at: nowIso,
+    });
+  }
+
+  // Upload in safe batches of 25 rows so large PDFs/scorecards never exceed request size limits
+  let allSucceeded = true;
+  for (let i = 0; i < rowsToUpload.length; i += 25) {
+    const batch = rowsToUpload.slice(i, i + 25);
+    const { error } = await supabase
+      .from(PORTAL_DOCUMENTS_TABLE)
+      .upsert(batch, { onConflict: 'collection_name,doc_id' });
+    if (error) {
+      allSucceeded = false;
+      break;
+    }
+  }
+
+  if (allSucceeded) {
+    try {
+      localStorage.setItem(SUPABASE_INITIAL_UPLOAD_KEY, 'done');
+    } catch {
+      // Ignore
+    }
+  }
+}
+
+async function pullFromSupabase(
+  mode: 'full' | 'incremental' = 'incremental'
+): Promise<void> {
+  const sb = supabase;
+  if (!sb) return;
+  const runPull = async () => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      emitSyncStatus({ state: 'offline' });
+      return;
+    }
+    try {
+      const lastIso = loadSupabaseLastSyncIso();
+      let queryBuilder = sb
+        .from(PORTAL_DOCUMENTS_TABLE)
+        .select('collection_name, doc_id, data, deleted, updated_at')
+        .order('updated_at', { ascending: true });
+
+      if (mode === 'incremental' && lastIso) {
+        // Subtract 5 seconds overlap so simultaneous writes are never missed
+        const overlapIso = new Date(
+          Math.max(0, new Date(lastIso).getTime() - 5000)
+        ).toISOString();
+        queryBuilder = queryBuilder.gte('updated_at', overlapIso);
+      }
+
+      const { data, error } = await queryBuilder;
+      if (error) {
+        emitSyncStatus({ state: 'reconnecting' });
+        return;
+      }
+
+      const rows = (data || []) as PortalDocumentRow[];
+      const remoteKeys = new Set<string>();
+      for (const row of rows) {
+        remoteKeys.add(`${row.collection_name}:${row.doc_id}`);
+        applySupabaseRowToLocal(row);
+      }
+
+      if (mode === 'full') {
+        void migrateExistingLocalDataToSupabaseOnce(remoteKeys);
+      }
+
+      emitSyncStatus({
+        state: loadSyncOutbox().length > 0 ? 'syncing' : 'live',
+        lastSyncedAt: new Date().toISOString(),
+      });
+    } catch {
+      emitSyncStatus({
+        state:
+          typeof navigator !== 'undefined' && !navigator.onLine
+            ? 'offline'
+            : 'reconnecting',
+      });
+    }
+  };
+
+  supabasePullInFlight = supabasePullInFlight.then(runPull, runPull);
+  return supabasePullInFlight;
+}
+
+function connectSupabaseRealtime(): void {
+  if (!supabase) return;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    emitSyncStatus({ state: 'offline' });
+    return;
+  }
+
+  try {
+    if (supabaseRealtimeChannel) {
+      void supabase.removeChannel(supabaseRealtimeChannel);
+      supabaseRealtimeChannel = null;
+    }
+
+    const channel = supabase
+      .channel('portal_documents_realtime')
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: PORTAL_DOCUMENTS_TABLE,
+        },
+        (payload: any) => {
+          if (payload.eventType === 'DELETE' && payload.old) {
+            const oldRow = payload.old as Partial<PortalDocumentRow>;
+            if (oldRow.collection_name && oldRow.doc_id) {
+              applySupabaseRowToLocal({
+                collection_name: oldRow.collection_name,
+                doc_id: oldRow.doc_id,
+                data: {},
+                deleted: true,
+                updated_at: new Date().toISOString(),
+              });
+            }
+          } else if (payload.new) {
+            applySupabaseRowToLocal(payload.new as PortalDocumentRow);
+          }
+          emitSyncStatus({
+            state: loadSyncOutbox().length > 0 ? 'syncing' : 'live',
+            lastSyncedAt: new Date().toISOString(),
+          });
+        }
+      )
+      .subscribe((status: string) => {
+        if (status === 'SUBSCRIBED') {
+          emitSyncStatus({
+            state: loadSyncOutbox().length > 0 ? 'syncing' : 'live',
+            lastSyncedAt: new Date().toISOString(),
+          });
+          void flushSyncOutbox();
+          void pullFromSupabase('incremental');
+        } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          emitSyncStatus({ state: 'reconnecting' });
+        }
+      });
+
+    supabaseRealtimeChannel = channel;
+  } catch {
+    emitSyncStatus({ state: 'reconnecting' });
+  }
+}
+
 async function sendSingleCloudPacket(packet: Record<string, any>): Promise<boolean> {
+  if (isSupabaseConfigured && supabase) {
+    return writePacketToSupabase(packet);
+  }
+
   const body = JSON.stringify(packet);
 
   // Packets between 3.4 KB and 28 KB (e.g. 15-KPI scorecards ~8 KB) are sent as inline
@@ -1645,6 +2004,9 @@ function applyIncomingPacketToLocal(payload: any): void {
 }
 
 async function pullCloudEventLog(mode: 'full' | 'incremental' = 'incremental'): Promise<void> {
+  if (isSupabaseConfigured && supabase) {
+    return pullFromSupabase(mode);
+  }
   const runPull = async () => {
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       emitSyncStatus({ state: 'offline' });
@@ -1973,12 +2335,17 @@ export async function synchronizeWithCentralDatabase(): Promise<void> {
     }
   }
 
-  // 4. Attach Real-Time SSE Listeners (Cloud SSE + Local SSE + Periodic Cloud Poll)
+  // 4. Attach Real-Time Listeners (Supabase Realtime WebSocket OR fallback Cloud SSE + Periodic Poll)
   if (!centralSyncInitialized) {
     centralSyncInitialized = true;
 
-    // 4A. Auto-Reconnecting Global Cloud Real-Time SSE Stream (`ntfy.sh`)
+    if (isSupabaseConfigured && supabase) {
+      connectSupabaseRealtime();
+    }
+
+    // 4A. Fallback Global Cloud Real-Time SSE Stream (`ntfy.sh` — only used if Supabase is NOT configured)
     const connectCloudSse = () => {
+      if (isSupabaseConfigured && supabase) return;
       if (typeof EventSource === 'undefined') return;
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
         emitSyncStatus({ state: 'offline' });
@@ -2115,7 +2482,11 @@ export async function synchronizeWithCentralDatabase(): Promise<void> {
 
     window.addEventListener('online', () => {
       emitSyncStatus({ state: 'syncing' });
-      connectCloudSse();
+      if (isSupabaseConfigured && supabase) {
+        connectSupabaseRealtime();
+      } else {
+        connectCloudSse();
+      }
       void flushSyncOutbox();
       void pullCloudEventLog('full');
     });
