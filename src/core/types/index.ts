@@ -220,10 +220,11 @@ export interface PerformScorecardItem {
   unit: string;
   weightage: number;
   scoringFormula?: ScoringFormula;
-  actual: number;
-  selfScore: number;
-  managerScore: number;
-  ceoScore: number;
+  actual?: number | string; // Employee-entered achieved target value (blank by default)
+  selfScore: number | null; // Employee self-evaluation score out of 5 (null = not entered)
+  managerScore: number | null; // Manager review score out of 5 (hidden from employee)
+  ceoScore: number | null; // CEO final evaluation score out of 5 (visible to employee only after final release)
+  selfScoreEntered?: boolean; // Distinguishes genuine 0-5 entries from legacy auto-prefilled 100 scores
   selfJustification?: string;
   managerComments?: string;
 }
@@ -240,7 +241,7 @@ export interface PerformScorecard {
   quarter: Quarter;
   status: AppraisalLifecycleStatus;
   items: PerformScorecardItem[];
-  totalWeightedScore: number;
+  totalWeightedScore: number; // Weighted score on 0–5 scale
   grade: LetterGrade;
   manager1on1Notes?: string;
   ceoCalibrationNotes?: string;
@@ -249,6 +250,9 @@ export interface PerformScorecard {
   kpiReleased?: boolean; // True when Admin individually released this quarter's KPIs
   kpiReleasedBy?: string;
   kpiReleasedAt?: string;
+  draftSavedAt?: string; // Last timestamp when employee saved a self-evaluation draft
+  finalScoreReleasedAt?: string; // Timestamp when CEO clicked "Release Final Score"
+  finalScoreReleasedBy?: string;
   isAdminDraft?: boolean; // True when saved by Admin as an unassigned draft
   updatedAt?: string;
 }

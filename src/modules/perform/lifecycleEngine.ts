@@ -3,16 +3,22 @@ import type {
   Employee,
   PerformScorecard,
 } from '../../core/types';
+import {
+  MAX_SCORE,
+  getCleanSelfScore,
+  getCleanManagerScore,
+  getCleanCeoScore,
+} from './scoringEngine';
 
 // ============================================================================
 // 5-STAGE APPRAISAL LIFECYCLE STATE MACHINE (lifecycleEngine.ts)
 // ============================================================================
 // Stages:
-// 1. 'Draft'
-// 2. 'Submitted to Manager'
-// 3. 'Manager Review'
-// 4. 'CEO Reviewed'
-// 5. 'Final Evaluation Released'
+// 1. 'Draft'                     -> Employee Self-Evaluation (Draft)
+// 2. 'Submitted to Manager'      -> Submitted to Manager (Pending Manager Review)
+// 3. 'Manager Review'            -> Submitted to CEO (Manager Reviewed)
+// 4. 'CEO Reviewed'              -> CEO Evaluated (Pending Final Release)
+// 5. 'Final Evaluation Released' -> Final Score Released (Visible to Employee)
 
 export const LIFECYCLE_STAGES: AppraisalLifecycleStatus[] = [
   'Draft',
@@ -22,10 +28,22 @@ export const LIFECYCLE_STAGES: AppraisalLifecycleStatus[] = [
   'Final Evaluation Released',
 ];
 
+export const LIFECYCLE_STAGE_LABELS: Record<AppraisalLifecycleStatus, string> = {
+  Draft: 'Self-Evaluation Draft',
+  'Submitted to Manager': 'Submitted to Manager',
+  'Manager Review': 'Submitted to CEO',
+  'CEO Reviewed': 'CEO Evaluated',
+  'Final Evaluation Released': 'Final Score Released',
+};
+
+export function getLifecycleLabel(status: AppraisalLifecycleStatus): string {
+  return LIFECYCLE_STAGE_LABELS[status] || status;
+}
+
 export const LifecycleEngine = {
   /**
    * Validates if an Employee can submit their scorecard from 'Draft' to 'Submitted to Manager'.
-   * Requires mandatory self-review justifications on all 15 KPIs.
+   * Requires a valid 0–5 self-score AND self-review justification on all KPIs.
    */
   validateEmployeeSelfSubmission(scorecard: PerformScorecard): {
     valid: boolean;
@@ -34,7 +52,18 @@ export const LifecycleEngine = {
     if (scorecard.status !== 'Draft') {
       return {
         valid: false,
-        error: `Scorecard is currently in "${scorecard.status}" and cannot be submitted as a Draft.`,
+        error: `Scorecard is currently in "${getLifecycleLabel(scorecard.status)}" and cannot be submitted as a Draft.`,
+      };
+    }
+
+    const missingScore = scorecard.items.find((item) => {
+      const s = getCleanSelfScore(item, scorecard.status);
+      return s === null || !Number.isFinite(s) || s < 0 || s > MAX_SCORE;
+    });
+    if (missingScore) {
+      return {
+        valid: false,
+        error: `Please enter your Self Score (0 to ${MAX_SCORE}) for KPI "${missingScore.title}" before submitting.`,
       };
     }
 
@@ -44,10 +73,50 @@ export const LifecycleEngine = {
     if (missingJustification) {
       return {
         valid: false,
-        error: `Mandatory self-review justification is missing for KPI "${missingJustification.title}". All 15 KPIs require justification notes before submission.`,
+        error: `Mandatory self-review justification is missing for KPI "${missingJustification.title}". All KPIs require justification notes before submission.`,
       };
     }
 
+    return { valid: true };
+  },
+
+  /**
+   * Validates Manager scores (0–5) before submitting the evaluation to the CEO.
+   */
+  validateManagerSubmission(scorecard: PerformScorecard): {
+    valid: boolean;
+    error?: string;
+  } {
+    const missingMgr = scorecard.items.find((item) => {
+      const m = getCleanManagerScore(item);
+      return m === null || !Number.isFinite(m) || m < 0 || m > MAX_SCORE;
+    });
+    if (missingMgr) {
+      return {
+        valid: false,
+        error: `Please enter a Manager Score (0 to ${MAX_SCORE}) for KPI "${missingMgr.title}" before submitting to CEO.`,
+      };
+    }
+    return { valid: true };
+  },
+
+  /**
+   * Validates CEO final scores (0–5) before saving/releasing final evaluation.
+   */
+  validateCeoSubmission(scorecard: PerformScorecard): {
+    valid: boolean;
+    error?: string;
+  } {
+    const missingCeo = scorecard.items.find((item) => {
+      const c = getCleanCeoScore(item);
+      return c === null || !Number.isFinite(c) || c < 0 || c > MAX_SCORE;
+    });
+    if (missingCeo) {
+      return {
+        valid: false,
+        error: `Please enter a CEO Final Score (0 to ${MAX_SCORE}) for KPI "${missingCeo.title}" before finalizing.`,
+      };
+    }
     return { valid: true };
   },
 
@@ -75,7 +144,8 @@ export const LifecycleEngine = {
     return (
       (actor.role === 'CEO' || actor.role === 'Admin') &&
       (scorecard.status === 'Manager Review' ||
-        scorecard.status === 'Submitted to Manager')
+        scorecard.status === 'Submitted to Manager' ||
+        scorecard.status === 'CEO Reviewed')
     );
   },
 

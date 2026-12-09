@@ -2,10 +2,16 @@ import React from 'react';
 import { Printer, Award, CheckCircle2 } from 'lucide-react';
 import { Modal, Button, Badge, Table } from '../../core/components/DesignSystem';
 import {
-  getEffectiveItemScore,
+  MAX_SCORE,
+  getCleanSelfScore,
+  getCleanManagerScore,
+  getCleanCeoScore,
+  calculateRoleWeightedScore,
+  formatScoreOutOf5,
   resolveTargetValueType,
   formatTargetDisplay,
 } from './scoringEngine';
+import { getLifecycleLabel } from './lifecycleEngine';
 import type { PerformScorecard, PerformKpiMaster } from '../../core/types';
 
 export const ScorecardPrintView: React.FC<{
@@ -13,8 +19,60 @@ export const ScorecardPrintView: React.FC<{
   onClose: () => void;
   scorecard: PerformScorecard | null;
   kpiMasters?: PerformKpiMaster[];
-}> = ({ isOpen, onClose, scorecard, kpiMasters = [] }) => {
+  viewerRole?: 'employee' | 'manager' | 'ceo' | 'admin';
+}> = ({
+  isOpen,
+  onClose,
+  scorecard,
+  kpiMasters = [],
+  viewerRole = 'employee',
+}) => {
   if (!scorecard) return null;
+
+  const isReleased = scorecard.status === 'Final Evaluation Released';
+  const canSeeManagerScores =
+    viewerRole === 'manager' || viewerRole === 'ceo' || viewerRole === 'admin';
+  const canSeeCeoScores =
+    viewerRole === 'ceo' || viewerRole === 'admin' || isReleased;
+
+  const selfWeighted = calculateRoleWeightedScore(
+    scorecard.items,
+    'self',
+    scorecard.status
+  );
+  const ceoWeighted = calculateRoleWeightedScore(
+    scorecard.items,
+    'ceo',
+    scorecard.status
+  );
+  const mgrWeighted = calculateRoleWeightedScore(
+    scorecard.items,
+    'manager',
+    scorecard.status
+  );
+
+  const displayedHeaderScore = canSeeCeoScores && isReleased
+    ? ceoWeighted > 0
+      ? ceoWeighted
+      : scorecard.totalWeightedScore
+    : viewerRole === 'ceo' || viewerRole === 'admin'
+    ? ceoWeighted > 0
+      ? ceoWeighted
+      : mgrWeighted > 0
+      ? mgrWeighted
+      : selfWeighted
+    : viewerRole === 'manager'
+    ? mgrWeighted > 0
+      ? mgrWeighted
+      : selfWeighted
+    : selfWeighted;
+
+  const displayedScoreLabel =
+    viewerRole === 'employee' && !isReleased
+      ? 'Self Weighted Score'
+      : isReleased
+      ? 'Final Released Score'
+      : 'Weighted Score';
 
   const handlePrint = () => {
     window.print();
@@ -65,41 +123,46 @@ export const ScorecardPrintView: React.FC<{
           <div className="flex items-center gap-4">
             <div className="text-right">
               <div className="text-[11px] uppercase text-neutral-500">
-                Weighted Score
+                {displayedScoreLabel}
               </div>
               <div className="text-2xl font-extrabold text-neutral-900">
-                {scorecard.totalWeightedScore.toFixed(2)}%
+                {formatScoreOutOf5(displayedHeaderScore, 2)}
               </div>
             </div>
-            <div className="px-4 py-2 bg-emerald-600 text-white rounded-lg text-center">
-              <div className="text-[10px] font-bold uppercase">Final Grade</div>
-              <div className="text-2xl font-extrabold">{scorecard.grade}</div>
-            </div>
+            {(isReleased || viewerRole !== 'employee') && (
+              <div className="px-4 py-2 bg-emerald-600 text-white rounded-lg text-center">
+                <div className="text-[10px] font-bold uppercase">
+                  {isReleased ? 'Final Grade' : 'Projected Grade'}
+                </div>
+                <div className="text-2xl font-extrabold">{scorecard.grade}</div>
+              </div>
+            )}
           </div>
         </div>
 
         <div className="flex items-center justify-between text-xs bg-neutral-50 border border-neutral-200 rounded-lg px-4 py-2.5">
           <div>
             <strong>Lifecycle Status:</strong>{' '}
-            <Badge variant="info">{scorecard.status}</Badge>
+            <Badge variant={isReleased ? 'success' : 'info'}>
+              {getLifecycleLabel(scorecard.status)}
+            </Badge>
           </div>
           <div className="font-mono text-neutral-500">
             Document ID: {scorecard.id}
           </div>
         </div>
 
-        {/* 15 KPI Matrix Table */}
+        {/* KPI Matrix Table */}
         <Table
           headers={[
             '#',
             'KPI & Performance Pillar',
             'Target',
-            'Actual',
+            'Achieved',
             'Weight',
-            'Self',
-            'Mgr',
-            'CEO',
-            'Weighted Pts',
+            `Self (/${MAX_SCORE})`,
+            ...(canSeeManagerScores ? [`Manager (/${MAX_SCORE})`] : []),
+            ...(canSeeCeoScores ? [`CEO Final (/${MAX_SCORE})`] : []),
           ]}
         >
           {scorecard.items.map((item, idx) => {
@@ -114,8 +177,9 @@ export const ScorecardPrintView: React.FC<{
             const effTargetType = resolveTargetValueType(
               item.targetType ? item : masterKpi || item
             );
-            const effScore = getEffectiveItemScore(item, scorecard.status);
-            const weightedPts = ((effScore * item.weightage) / 100).toFixed(2);
+            const selfS = getCleanSelfScore(item, scorecard.status);
+            const mgrS = getCleanManagerScore(item);
+            const ceoS = getCleanCeoScore(item);
             return (
               <tr key={item.kpiId}>
                 <td className="px-3 py-2.5 text-xs font-mono text-neutral-500">
@@ -140,34 +204,38 @@ export const ScorecardPrintView: React.FC<{
                     effTargetType,
                     item.unit,
                     effShowTarget
-                  )}
+                  ) || '—'}
                 </td>
                 <td className="px-3 py-2.5 text-xs font-mono font-bold">
-                  {item.actual} {item.unit}
+                  {item.actual !== undefined && item.actual !== null && String(item.actual).trim() !== ''
+                    ? `${item.actual}${item.unit ? ` ${item.unit}` : ''}`
+                    : '—'}
                 </td>
                 <td className="px-3 py-2.5 text-xs font-mono">
                   {item.weightage}%
                 </td>
                 <td className="px-3 py-2.5 text-xs font-mono">
-                  {item.selfScore.toFixed(0)}
+                  {formatScoreOutOf5(selfS, 1)}
                 </td>
-                <td className="px-3 py-2.5 text-xs font-mono">
-                  {item.managerScore > 0 ? item.managerScore.toFixed(0) : '—'}
-                </td>
-                <td className="px-3 py-2.5 text-xs font-mono">
-                  {item.ceoScore > 0 ? item.ceoScore.toFixed(0) : '—'}
-                </td>
-                <td className="px-3 py-2.5 text-xs font-mono font-bold text-emerald-700">
-                  {weightedPts}
-                </td>
+                {canSeeManagerScores && (
+                  <td className="px-3 py-2.5 text-xs font-mono">
+                    {formatScoreOutOf5(mgrS, 1)}
+                  </td>
+                )}
+                {canSeeCeoScores && (
+                  <td className="px-3 py-2.5 text-xs font-mono font-bold text-emerald-700">
+                    {formatScoreOutOf5(ceoS, 1)}
+                  </td>
+                )}
               </tr>
             );
           })}
         </Table>
 
-        {(scorecard.manager1on1Notes || scorecard.ceoCalibrationNotes) && (
+        {((canSeeManagerScores && scorecard.manager1on1Notes) ||
+          (canSeeCeoScores && scorecard.ceoCalibrationNotes)) && (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {scorecard.manager1on1Notes && (
+            {canSeeManagerScores && scorecard.manager1on1Notes && (
               <div className="p-3.5 bg-neutral-50 border border-neutral-200 rounded-lg text-xs">
                 <div className="font-bold text-neutral-900 mb-1">
                   Manager 1:1 Review Notes
@@ -175,7 +243,7 @@ export const ScorecardPrintView: React.FC<{
                 <p className="text-neutral-700">{scorecard.manager1on1Notes}</p>
               </div>
             )}
-            {scorecard.ceoCalibrationNotes && (
+            {canSeeCeoScores && scorecard.ceoCalibrationNotes && (
               <div className="p-3.5 bg-neutral-50 border border-neutral-200 rounded-lg text-xs">
                 <div className="font-bold text-neutral-900 mb-1">
                   CEO Executive Calibration Notes
@@ -189,7 +257,7 @@ export const ScorecardPrintView: React.FC<{
         <div className="pt-4 border-t border-neutral-200 flex items-center justify-between text-[11px] text-neutral-500">
           <div className="flex items-center gap-1.5">
             <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-            <span>Deterministically Verified by Grattitude Synergy Scoring Engine</span>
+            <span>Deterministically Verified by Grattitude Synergy Scoring Engine (0–{MAX_SCORE} Scale)</span>
           </div>
           <span>Printed on {new Date().toLocaleString()}</span>
         </div>

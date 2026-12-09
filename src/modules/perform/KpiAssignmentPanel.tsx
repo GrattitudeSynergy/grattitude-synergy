@@ -35,8 +35,6 @@ import {
 import {
   TARGET_VALUE_TYPES,
   resolveTargetValueType,
-  formatTargetDisplay,
-  calculateKpiScore,
   calculateTotalWeightedScore,
   resolveLetterGrade,
 } from './scoringEngine';
@@ -221,7 +219,7 @@ export const KpiAssignmentPanel: React.FC<{
 
   const isLocked = existingSheet?.status === 'Final Evaluation Released';
 
-  /** Prefill items from the employee's level-based KPI template (same logic as scorecard initialization). */
+  /** Prefill items from the employee's level-based KPI template (scores & achieved targets start blank). */
   const buildTemplateItems = (): PerformScorecardItem[] =>
     levelTemplate.map((k) => {
       const showTarget = k.showTarget !== false;
@@ -230,16 +228,6 @@ export const KpiAssignmentPanel: React.FC<{
         showTarget && hasValidTarget(k.target, targetType)
           ? k.target
           : undefined;
-      const initialActual =
-        targetType !== 'Text' && target !== undefined && Number.isFinite(Number(target))
-          ? Number(target)
-          : 100;
-      const formattedTarget = formatTargetDisplay(
-        target,
-        targetType,
-        k.unit,
-        showTarget
-      );
       return {
         kpiId: k.id,
         title: k.title,
@@ -250,13 +238,12 @@ export const KpiAssignmentPanel: React.FC<{
         showTarget,
         unit: targetType === 'Percentage' ? '%' : targetType === 'Text' ? '' : k.unit,
         weightage: k.weightage,
-        actual: initialActual,
-        selfScore: calculateKpiScore(initialActual, target, targetType),
-        managerScore: 0,
-        ceoScore: 0,
-        selfJustification: formattedTarget
-          ? `Achieved benchmark target (${formattedTarget}) during ${fiscalYear} ${quarter}.`
-          : `Achieved performance score of ${initialActual} during ${fiscalYear} ${quarter}.`,
+        actual: '',
+        selfScore: null,
+        managerScore: null,
+        ceoScore: null,
+        selfScoreEntered: false,
+        selfJustification: '',
         managerComments: '',
       };
     });
@@ -546,9 +533,6 @@ export const KpiAssignmentPanel: React.FC<{
           orig.showTarget !== false && hasValidTarget(orig.target, prevType)
             ? orig.target
             : undefined;
-        if (String(prevTarget ?? '') !== String(target ?? '') || prevType !== targetType) {
-          next.selfScore = calculateKpiScore(next.actual, target, targetType);
-        }
         if (
           next.title !== orig.title ||
           next.description !== orig.description ||
@@ -695,7 +679,6 @@ export const KpiAssignmentPanel: React.FC<{
           weightage: nextWeightage,
         };
         next.isCustomized = computeIsCustomized(next);
-        next.selfScore = calculateKpiScore(next.actual, target, targetType);
         return stripUndefined(next);
       });
 

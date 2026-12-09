@@ -15,6 +15,7 @@ import {
   Lock,
   Eye,
   EyeOff,
+  Save,
 } from 'lucide-react';
 import {
   Card,
@@ -36,14 +37,24 @@ import {
   SEED_QUARTERLY_WEIGHTAGE_CONFIG,
 } from '../../core/seedData';
 import {
+  MAX_SCORE,
   TARGET_VALUE_TYPES,
   resolveTargetValueType,
   formatTargetDisplay,
-  calculateKpiScore,
+  isLegacyAutoPrefilledItem,
+  getCleanSelfScore,
+  getCleanManagerScore,
+  getCleanCeoScore,
+  formatScoreOutOf5,
+  calculateRoleWeightedScore,
   calculateTotalWeightedScore,
   resolveLetterGrade,
 } from './scoringEngine';
-import { LifecycleEngine, LIFECYCLE_STAGES } from './lifecycleEngine';
+import {
+  LifecycleEngine,
+  LIFECYCLE_STAGES,
+  getLifecycleLabel,
+} from './lifecycleEngine';
 import { ScorecardPrintView } from './ScorecardPrintView';
 import { PerformOrgHierarchy } from './PerformOrgHierarchy';
 import { InternEnablementTrack } from './InternEnablementTrack';
@@ -70,7 +81,8 @@ export const PerformModule: React.FC<{
   currentEmployee: Employee;
   fiscalYear: string;
   quarter: Quarter;
-}> = ({ currentEmployee, fiscalYear, quarter }) => {
+  onQuarterChange?: (q: Quarter) => void;
+}> = ({ currentEmployee, fiscalYear, quarter, onQuarterChange }) => {
   const { showToast } = useToast();
 
   const isIntern = PermissionsService.isIntern(currentEmployee);
@@ -81,6 +93,12 @@ export const PerformModule: React.FC<{
   const [activeTab, setActiveTab] = useState<string>(
     isIntern ? 'intern-track' : 'my-scorecard'
   );
+
+  // Active quarter synced with top-bar quarter prop, plus draft-save prompt on switch
+  const [selectedQuarter, setSelectedQuarter] = useState<Quarter>(quarter);
+  useEffect(() => {
+    setSelectedQuarter(quarter);
+  }, [quarter]);
 
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [kpiMasters, setKpiMasters] = useState<PerformKpiMaster[]>([]);
@@ -94,13 +112,26 @@ export const PerformModule: React.FC<{
   const [pillars, setPillars] = useState<string[]>(DEFAULT_PERFORMANCE_PILLARS);
   const [comments, setComments] = useState<PerformComment[]>([]);
 
+  // Employee Self-Evaluation Local Draft State & Quarter Switch Confirmation
+  const [selfDraftItems, setSelfDraftItems] = useState<
+    PerformScorecardItem[] | null
+  >(null);
+  const [hasUnsavedDraft, setHasUnsavedDraft] = useState(false);
+  const [savingDraft, setSavingDraft] = useState(false);
+  const [pendingSwitchQuarter, setPendingSwitchQuarter] =
+    useState<Quarter | null>(null);
+
   // Modals & Interactive States
   const [printScorecard, setPrintScorecard] = useState<PerformScorecard | null>(
     null
   );
+  const [printViewerRole, setPrintViewerRole] = useState<
+    'employee' | 'manager' | 'ceo' | 'admin'
+  >('employee');
   const [managerStageFilter, setManagerStageFilter] = useState<string>('ALL');
   const [reviewingScorecard, setReviewingScorecard] =
     useState<PerformScorecard | null>(null);
+  const [reviewMode, setReviewMode] = useState<'manager' | 'ceo'>('manager');
   const [manager1on1Notes, setManager1on1Notes] = useState('');
   const [ceoCalibrationNotes, setCeoCalibrationNotes] = useState('');
 
@@ -186,16 +217,147 @@ export const PerformModule: React.FC<{
       !sc.isAdminDraft &&
       sc.kpiReleased !== false &&
       sc.fiscalYear === fiscalYear &&
-      sc.quarter === quarter
+      sc.quarter === selectedQuarter
   );
 
-  const myScorecardId = `${currentEmployee.id}_${fiscalYear}_${quarter}`;
+  const myScorecardId = `${currentEmployee.id}_${fiscalYear}_${selectedQuarter}`;
   const myScorecard =
     cycleScorecards.find((sc) => sc.id === myScorecardId) ||
     cycleScorecards.find((sc) => matchesCurrentEmployeeScorecard(sc));
 
   /**
+   * Sanitizes scorecard items for Employee Self-Evaluation:
+   * Strips any legacy auto-prefilled 100 scores / auto-generated justifications on Draft scorecards
+   * so employees always enter their own 0–5 scores and justifications.
+   */
+  const sanitizeItemsForSelfEval = (
+    sc: PerformScorecard
+  ): PerformScorecardItem[] =>
+    sc.items.map((item) => {
+      if (isLegacyAutoPrefilledItem(item, sc.status)) {
+        const isAutoJust =
+          typeof item.selfJustification === 'string' &&
+          (item.selfJustification.startsWith('Achieved benchmark target (') ||
+            item.selfJustification.startsWith('Achieved performance score of '));
+        return {
+          ...item,
+          actual: '',
+          selfScore: null,
+          selfScoreEntered: false,
+          selfJustification: isAutoJust ? '' : item.selfJustification || '',
+        };
+      }
+      return {
+        ...item,
+        selfScore: getCleanSelfScore(item, sc.status),
+      };
+    });
+
+  // Sync local self-evaluation draft buffer whenever active scorecard changes (unless unsaved edits exist)
+  useEffect(() => {
+    if (!myScorecard) {
+      setSelfDraftItems(null);
+      setHasUnsavedDraft(false);
+      return;
+    }
+    if (!hasUnsavedDraft) {
+      setSelfDraftItems(sanitizeItemsForSelfEval(myScorecard));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [myScorecard?.id, myScorecard?.updatedAt, myScorecard?.status]);
+
+  // Reset unsaved flag when switching quarters after confirmation
+  const applyQuarterSwitch = (nextQ: Quarter) => {
+    setHasUnsavedDraft(false);
+    setSelfDraftItems(null);
+    setPendingSwitchQuarter(null);
+    setSelectedQuarter(nextQ);
+    onQuarterChange?.(nextQ);
+  };
+
+  /**
+   * Quarter switcher guard: prompts employee to save their current quarter's
+   * self-evaluation as a draft before switching to another quarter.
+   */
+  const requestQuarterSwitch = (nextQ: Quarter) => {
+    if (nextQ === selectedQuarter) return;
+    if (
+      activeTab === 'my-scorecard' &&
+      myScorecard &&
+      myScorecard.status === 'Draft' &&
+      hasUnsavedDraft
+    ) {
+      setPendingSwitchQuarter(nextQ);
+      return;
+    }
+    applyQuarterSwitch(nextQ);
+  };
+
+  const handleUpdateSelfDraftItem = (
+    kpiId: string,
+    changes: Partial<PerformScorecardItem>
+  ) => {
+    setSelfDraftItems((prev) => {
+      const base = prev || (myScorecard ? sanitizeItemsForSelfEval(myScorecard) : []);
+      return base.map((item) =>
+        item.kpiId === kpiId ? { ...item, ...changes } : item
+      );
+    });
+    setHasUnsavedDraft(true);
+  };
+
+  /**
+   * Persist employee's current quarter self-evaluation as a Draft in Supabase
+   */
+  const handleSaveSelfDraft = async (
+    sc: PerformScorecard,
+    itemsOverride?: PerformScorecardItem[],
+    silent: boolean = false
+  ): Promise<PerformScorecard | null> => {
+    const itemsToSave =
+      itemsOverride || selfDraftItems || sanitizeItemsForSelfEval(sc);
+    setSavingDraft(true);
+    try {
+      const nowIso = new Date().toISOString();
+      const selfWeighted = calculateRoleWeightedScore(
+        itemsToSave,
+        'self',
+        'Draft'
+      );
+      const grade = resolveLetterGrade(selfWeighted, gradeConfig);
+      const updated: PerformScorecard = {
+        ...sc,
+        items: itemsToSave,
+        totalWeightedScore: selfWeighted,
+        grade,
+        draftSavedAt: nowIso,
+        updatedAt: nowIso,
+      };
+      await FirestoreEngine.setDocument('perform_scorecards', sc.id, updated);
+      setHasUnsavedDraft(false);
+      if (!silent) {
+        showToast(
+          'success',
+          'Draft Saved',
+          `Your ${fiscalYear} ${sc.quarter} self-evaluation draft has been saved.`
+        );
+      }
+      return updated;
+    } catch (err: any) {
+      showToast(
+        'error',
+        'Draft Save Failed',
+        err?.message || 'Could not save your draft.'
+      );
+      return null;
+    } finally {
+      setSavingDraft(false);
+    }
+  };
+
+  /**
    * Initialize 15-KPI Scorecard for any non-intern employee (Levels 1 to 5)
+   * Scores and achieved targets start blank (never prefilled with 100).
    */
   const initializeScorecardForEmployee = async (emp: Employee) => {
     if (emp.level === 0) {
@@ -221,24 +383,6 @@ export const PerformModule: React.FC<{
 
     const items: PerformScorecardItem[] = levelKpis.map((k) => {
       const targetType = resolveTargetValueType(k);
-      const initialActual =
-        targetType !== 'Text' &&
-        k.target !== undefined &&
-        k.target !== null &&
-        Number.isFinite(Number(k.target))
-          ? Number(k.target)
-          : 100;
-      const initialScore = calculateKpiScore(
-        initialActual,
-        k.target,
-        targetType
-      );
-      const formattedTarget = formatTargetDisplay(
-        k.target,
-        targetType,
-        k.unit,
-        k.showTarget !== false
-      );
       return {
         kpiId: k.id,
         title: k.title,
@@ -249,22 +393,18 @@ export const PerformModule: React.FC<{
         showTarget: k.showTarget !== false,
         unit: targetType === 'Percentage' ? '%' : targetType === 'Text' ? '' : k.unit,
         weightage: k.weightage,
-        actual: initialActual,
-        selfScore: initialScore,
-        managerScore: 0,
-        ceoScore: 0,
-        selfJustification: formattedTarget
-          ? `Achieved benchmark target (${formattedTarget}) during ${fiscalYear} ${quarter}.`
-          : `Achieved performance score of ${initialActual} during ${fiscalYear} ${quarter}.`,
+        actual: '',
+        selfScore: null,
+        managerScore: null,
+        ceoScore: null,
+        selfScoreEntered: false,
+        selfJustification: '',
         managerComments: '',
       };
     });
 
-    const totalWeighted = calculateTotalWeightedScore(items, 'Draft');
-    const grade = resolveLetterGrade(totalWeighted, gradeConfig);
-
     const newSc: PerformScorecard = {
-      id: `${emp.id}_${fiscalYear}_${quarter}`,
+      id: `${emp.id}_${fiscalYear}_${selectedQuarter}`,
       employeeId: emp.id,
       employeeName: emp.name,
       employeeEcode: emp.ecode,
@@ -272,11 +412,12 @@ export const PerformModule: React.FC<{
       department: emp.department,
       reportingManagerId: emp.reportingManagerId || 'EMP-001',
       fiscalYear,
-      quarter,
+      quarter: selectedQuarter,
       status: 'Draft',
+      kpiReleased: true,
       items,
-      totalWeightedScore: totalWeighted,
-      grade,
+      totalWeightedScore: 0,
+      grade: 'D',
       updatedAt: new Date().toISOString(),
     };
 
@@ -286,12 +427,12 @@ export const PerformModule: React.FC<{
       actor: currentEmployee,
       targetId: newSc.id,
       targetType: 'PerformScorecard',
-      details: `Initialized 15-KPI scorecard for ${emp.name} (${emp.ecode}, Level ${emp.level}) for ${fiscalYear} ${quarter}.`,
+      details: `Initialized 15-KPI scorecard for ${emp.name} (${emp.ecode}, Level ${emp.level}) for ${fiscalYear} ${selectedQuarter}.`,
     });
     showToast(
       'success',
       '15-KPI Scorecard Initialized',
-      `Scorecard created for ${emp.name} (${fiscalYear} ${quarter}).`
+      `Scorecard created for ${emp.name} (${fiscalYear} ${selectedQuarter}).`
     );
   };
 
@@ -302,19 +443,7 @@ export const PerformModule: React.FC<{
   ) => {
     const updatedItems = sc.items.map((item) => {
       if (item.kpiId !== kpiId) return item;
-      const next = { ...item, ...changes };
-      if (
-        changes.actual !== undefined ||
-        changes.target !== undefined ||
-        changes.targetType !== undefined
-      ) {
-        next.selfScore = calculateKpiScore(
-          next.actual,
-          next.target,
-          resolveTargetValueType(next)
-        );
-      }
-      return next;
+      return { ...item, ...changes };
     });
 
     const totalWeightedScore = calculateTotalWeightedScore(
@@ -345,43 +474,50 @@ export const PerformModule: React.FC<{
   };
 
   /**
-   * Stage 1 -> Stage 2: Employee submits from 'Draft' to 'Submitted to Manager'
+   * Stage 2 -> Stage 3: Employee submits from 'Draft' to 'Submitted to Manager'
    */
   const handleEmployeeSubmitToManager = async (sc: PerformScorecard) => {
-    const check = LifecycleEngine.validateEmployeeSelfSubmission(sc);
+    const workingItems = selfDraftItems || sanitizeItemsForSelfEval(sc);
+    const candidateSc: PerformScorecard = { ...sc, items: workingItems };
+    const check = LifecycleEngine.validateEmployeeSelfSubmission(candidateSc);
     if (!check.valid) {
-      showToast('error', 'Self-Appraisal Incomplete', check.error);
+      showToast('error', 'Self-Evaluation Incomplete', check.error);
       return;
     }
 
-    const totalWeightedScore = calculateTotalWeightedScore(
-      sc.items,
+    const totalWeightedScore = calculateRoleWeightedScore(
+      workingItems,
+      'self',
       'Submitted to Manager'
     );
     const grade = resolveLetterGrade(totalWeightedScore, gradeConfig);
+    const nowIso = new Date().toISOString();
 
     const updated: PerformScorecard = {
       ...sc,
+      items: workingItems,
       status: 'Submitted to Manager',
       totalWeightedScore,
       grade,
-      updatedAt: new Date().toISOString(),
+      draftSavedAt: nowIso,
+      updatedAt: nowIso,
     };
 
     await FirestoreEngine.setDocument('perform_scorecards', sc.id, updated);
+    setHasUnsavedDraft(false);
     await AuditService.log({
       action: 'SCORECARD_SUBMITTED_TO_MANAGER',
       actor: currentEmployee,
       targetId: sc.id,
       targetType: 'PerformScorecard',
-      details: `${sc.employeeName} submitted 15-KPI self-appraisal (${totalWeightedScore.toFixed(2)}%, Grade ${grade}) to manager.`,
+      details: `${sc.employeeName} submitted ${sc.fiscalYear} ${sc.quarter} self-evaluation (${formatScoreOutOf5(totalWeightedScore)}) to manager.`,
     });
 
     if (sc.reportingManagerId) {
       await NotificationService.create({
         recipientId: sc.reportingManagerId,
-        title: '15-KPI Self-Appraisal Submitted',
-        message: `${sc.employeeName} (${sc.employeeEcode}) submitted their ${fiscalYear} ${quarter} scorecard for Manager Review.`,
+        title: 'Quarterly Self-Evaluation Submitted',
+        message: `${sc.employeeName} (${sc.employeeEcode}) submitted their ${fiscalYear} ${sc.quarter} KPI self-evaluation for Manager Review.`,
         route: '/perform',
         actorName: currentEmployee.name,
       });
@@ -390,20 +526,41 @@ export const PerformModule: React.FC<{
     showToast(
       'success',
       'Submitted to Manager',
-      'Your 15-KPI self-appraisal is now queued in the Manager Team Hub.'
+      'Your quarterly self-evaluation has been submitted to your Reporting Manager for review.'
     );
   };
 
   /**
-   * Stage 2 -> Stage 3: Manager calibrates & submits to 'Manager Review'
+   * Manager saves review progress without submitting to CEO yet (remains hidden from employee)
+   */
+  const handleSaveManagerDraft = async (sc: PerformScorecard) => {
+    const updated: PerformScorecard = {
+      ...sc,
+      manager1on1Notes: manager1on1Notes.trim() || sc.manager1on1Notes,
+      updatedAt: new Date().toISOString(),
+    };
+    await FirestoreEngine.setDocument('perform_scorecards', sc.id, updated);
+    setReviewingScorecard(updated);
+    showToast(
+      'success',
+      'Manager Review Saved',
+      `Saved your review progress for ${sc.employeeName}. Not visible to employee.`
+    );
+  };
+
+  /**
+   * Stage 3 -> Stage 4: Manager completes review & submits to CEO ('Manager Review' = Submitted to CEO)
    */
   const handleCompleteManagerReview = async (sc: PerformScorecard) => {
-    const itemsWithMgrDefaults = sc.items.map((i) => ({
-      ...i,
-      managerScore: i.managerScore > 0 ? i.managerScore : i.selfScore,
-    }));
-    const totalWeightedScore = calculateTotalWeightedScore(
-      itemsWithMgrDefaults,
+    const check = LifecycleEngine.validateManagerSubmission(sc);
+    if (!check.valid) {
+      showToast('error', 'Manager Scores Incomplete', check.error);
+      return;
+    }
+
+    const totalWeightedScore = calculateRoleWeightedScore(
+      sc.items,
+      'manager',
       'Manager Review'
     );
     const grade = resolveLetterGrade(totalWeightedScore, gradeConfig);
@@ -411,7 +568,6 @@ export const PerformModule: React.FC<{
     const updated: PerformScorecard = {
       ...sc,
       status: 'Manager Review',
-      items: itemsWithMgrDefaults,
       totalWeightedScore,
       grade,
       manager1on1Notes: manager1on1Notes.trim() || sc.manager1on1Notes,
@@ -424,32 +580,44 @@ export const PerformModule: React.FC<{
       actor: currentEmployee,
       targetId: sc.id,
       targetType: 'PerformScorecard',
-      details: `Manager ${currentEmployee.name} calibrated ${sc.employeeName}'s scorecard to ${totalWeightedScore.toFixed(2)}% (${grade}).`,
+      details: `Manager ${currentEmployee.name} submitted ${sc.employeeName}'s ${sc.fiscalYear} ${sc.quarter} evaluation (${formatScoreOutOf5(totalWeightedScore)}) to CEO.`,
     });
+
+    // Notify CEO(s)
+    const ceos = employees.filter((e) => e.role === 'CEO' || e.role === 'Admin');
+    for (const ceo of ceos) {
+      if (ceo.id !== currentEmployee.id) {
+        await NotificationService.create({
+          recipientId: ceo.id,
+          title: 'Manager KPI Review Submitted to CEO',
+          message: `${currentEmployee.name} submitted ${sc.employeeName}'s ${sc.fiscalYear} ${sc.quarter} KPI evaluation for CEO Final Evaluation.`,
+          route: '/perform',
+          actorName: currentEmployee.name,
+        });
+      }
+    }
 
     showToast(
       'success',
-      'Manager Review Completed',
-      `Scorecard for ${sc.employeeName} moved to "Manager Review".`
+      'Submitted to CEO',
+      `${sc.employeeName}'s quarterly evaluation has been submitted to the CEO for final evaluation.`
     );
     setReviewingScorecard(null);
   };
 
   /**
-   * Stage 3 -> Stage 4: CEO executes executive review and calibration ('CEO Reviewed')
+   * Stage 5: CEO saves final evaluation ('CEO Reviewed') — NOT yet visible to employee until CEO clicks "Release Final Score"
    */
   const handleCompleteCeoCalibration = async (sc: PerformScorecard) => {
-    const itemsWithCeoDefaults = sc.items.map((i) => ({
-      ...i,
-      ceoScore:
-        i.ceoScore > 0
-          ? i.ceoScore
-          : i.managerScore > 0
-          ? i.managerScore
-          : i.selfScore,
-    }));
-    const totalWeightedScore = calculateTotalWeightedScore(
-      itemsWithCeoDefaults,
+    const check = LifecycleEngine.validateCeoSubmission(sc);
+    if (!check.valid) {
+      showToast('error', 'CEO Final Scores Incomplete', check.error);
+      return;
+    }
+
+    const totalWeightedScore = calculateRoleWeightedScore(
+      sc.items,
+      'ceo',
       'CEO Reviewed'
     );
     const grade = resolveLetterGrade(totalWeightedScore, gradeConfig);
@@ -457,7 +625,6 @@ export const PerformModule: React.FC<{
     const updated: PerformScorecard = {
       ...sc,
       status: 'CEO Reviewed',
-      items: itemsWithCeoDefaults,
       totalWeightedScore,
       grade,
       ceoCalibrationNotes:
@@ -471,33 +638,50 @@ export const PerformModule: React.FC<{
       actor: currentEmployee,
       targetId: sc.id,
       targetType: 'PerformScorecard',
-      details: `Executive calibration completed for ${sc.employeeName}: ${totalWeightedScore.toFixed(2)}% (Grade ${grade}).`,
+      details: `CEO final evaluation saved for ${sc.employeeName} (${sc.fiscalYear} ${sc.quarter}): ${formatScoreOutOf5(totalWeightedScore)} (Grade ${grade}). Pending Final Score Release.`,
     });
 
     showToast(
       'success',
-      'Executive Calibration Saved',
-      `${sc.employeeName}'s scorecard is now "CEO Reviewed".`
+      'CEO Final Evaluation Saved',
+      `${sc.employeeName}'s final scores are saved (${formatScoreOutOf5(totalWeightedScore)}). Click "Release Final Score" when ready to make it visible to the employee.`
     );
-    setReviewingScorecard(null);
+    setReviewingScorecard(updated);
   };
 
   /**
-   * Stage 4 -> Stage 5: CEO or Admin executes final release ('Final Evaluation Released')
+   * Stage 6 -> Stage 7: CEO clicks "Release Final Score" ('Final Evaluation Released')
+   * Makes final quarterly score visible to employee & includes it in Yearly KPI Calculation.
    */
   const handleFinalRelease = async (sc: PerformScorecard) => {
-    const totalWeightedScore = calculateTotalWeightedScore(
+    const check = LifecycleEngine.validateCeoSubmission(sc);
+    if (!check.valid) {
+      showToast(
+        'error',
+        'Enter CEO Final Scores First',
+        check.error
+      );
+      return;
+    }
+
+    const totalWeightedScore = calculateRoleWeightedScore(
       sc.items,
+      'ceo',
       'Final Evaluation Released'
     );
     const grade = resolveLetterGrade(totalWeightedScore, gradeConfig);
+    const nowIso = new Date().toISOString();
 
     const updated: PerformScorecard = {
       ...sc,
       status: 'Final Evaluation Released',
       totalWeightedScore,
       grade,
-      updatedAt: new Date().toISOString(),
+      ceoCalibrationNotes:
+        ceoCalibrationNotes.trim() || sc.ceoCalibrationNotes,
+      finalScoreReleasedAt: nowIso,
+      finalScoreReleasedBy: currentEmployee.name,
+      updatedAt: nowIso,
     };
 
     await FirestoreEngine.setDocument('perform_scorecards', sc.id, updated);
@@ -506,22 +690,25 @@ export const PerformModule: React.FC<{
       actor: currentEmployee,
       targetId: sc.id,
       targetType: 'PerformScorecard',
-      details: `Released final evaluation for ${sc.employeeName} (${sc.employeeEcode}): ${totalWeightedScore.toFixed(2)}% — Grade ${grade}.`,
+      details: `Released final score for ${sc.employeeName} (${sc.employeeEcode}, ${sc.fiscalYear} ${sc.quarter}): ${formatScoreOutOf5(totalWeightedScore)} — Grade ${grade}.`,
     });
 
     await NotificationService.create({
       recipientId: sc.employeeId,
-      title: 'Final KPI Appraisal Released',
-      message: `Your ${fiscalYear} ${quarter} Final Evaluation has been released with Grade ${grade} (${totalWeightedScore.toFixed(1)}%).`,
+      title: 'Final Quarterly KPI Score Released',
+      message: `Your ${sc.fiscalYear} ${sc.quarter} Final KPI Score (${formatScoreOutOf5(totalWeightedScore)}, Grade ${grade}) has been released by the CEO.`,
       route: '/perform',
       actorName: currentEmployee.name,
     });
 
     showToast(
       'success',
-      'Final Evaluation Released',
-      `Official Grade ${grade} released to ${sc.employeeName}.`
+      'Final Score Released',
+      `Final score (${formatScoreOutOf5(totalWeightedScore)}, Grade ${grade}) is now visible to ${sc.employeeName} and included in their yearly KPI calculation.`
     );
+    if (reviewingScorecard?.id === sc.id) {
+      setReviewingScorecard(null);
+    }
   };
 
   /**
@@ -703,7 +890,7 @@ export const PerformModule: React.FC<{
       {/* TAB 1: EMPLOYEE 15-KPI SCORECARD */}
       {activeTab === 'my-scorecard' && !isIntern && (
         <div className="space-y-5">
-          {/* Annual Quarterly Weightage Breakdown (Q1 + Q2 + Q3 + Q4 = 100%) */}
+          {/* Annual Quarterly Weightage Breakdown & Interactive Quarter Switcher */}
           {(() => {
             const fyQuarters: Quarter[] = ['Q1', 'Q2', 'Q3', 'Q4'];
             const myFyCards = scorecards.filter(
@@ -713,65 +900,100 @@ export const PerformModule: React.FC<{
                 matchesCurrentEmployeeScorecard(sc) &&
                 sc.fiscalYear === fiscalYear
             );
+            // Yearly KPI Calculation considers ONLY quarters whose final score has been released by CEO
+            const releasedCount = myFyCards.filter(
+              (c) => c.status === 'Final Evaluation Released'
+            ).length;
             const annualWeightedScore =
               Math.round(
                 fyQuarters.reduce((sum, q) => {
                   const card = myFyCards.find((c) => c.quarter === q);
-                  const qScore = card?.totalWeightedScore ?? 0;
+                  const isFinalReleased =
+                    card?.status === 'Final Evaluation Released';
+                  const qFinalScore = isFinalReleased
+                    ? calculateRoleWeightedScore(card!.items, 'ceo', card!.status) ||
+                      (card!.totalWeightedScore <= MAX_SCORE
+                        ? card!.totalWeightedScore
+                        : Math.round((card!.totalWeightedScore / 20) * 100) / 100)
+                    : 0;
                   const qWeight = quarterlyWeights[q] ?? 25;
-                  return sum + (qScore * qWeight) / 100;
+                  return sum + (qFinalScore * qWeight) / 100;
                 }, 0) * 100
               ) / 100;
-            const annualGrade = resolveLetterGrade(
-              annualWeightedScore,
-              gradeConfig
-            );
+            const annualGrade =
+              releasedCount > 0
+                ? resolveLetterGrade(annualWeightedScore, gradeConfig)
+                : null;
 
             return (
               <div className="p-4 bg-white border border-neutral-200 rounded-xl shadow-2xs space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <div className="text-xs font-extrabold text-neutral-900">
-                      {fiscalYear} Annual Weighted KPI Evaluation Breakdown
+                      {fiscalYear} Annual Weighted KPI Evaluation Breakdown (Out of {MAX_SCORE})
                     </div>
                     <div className="text-[11px] text-neutral-500">
-                      Final annual score combines Q1–Q4 using Admin-configured quarterly weightages (Total = 100%).
+                      Click any quarter below to switch quarters. Final quarterly scores count toward your yearly KPI score only after CEO release.
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
                     <Badge variant="info">
-                      Annual Score: {annualWeightedScore}%
+                      Yearly Score: {annualWeightedScore.toFixed(2)} / {MAX_SCORE}
                     </Badge>
-                    <Badge variant="success">Grade: {annualGrade}</Badge>
+                    {annualGrade ? (
+                      <Badge variant="success">Yearly Grade: {annualGrade}</Badge>
+                    ) : (
+                      <Badge variant="neutral">Awaiting CEO Final Release</Badge>
+                    )}
                   </div>
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                   {fyQuarters.map((q) => {
                     const card = myFyCards.find((c) => c.quarter === q);
                     const wt = quarterlyWeights[q] ?? 25;
-                    const qScore = card?.totalWeightedScore ?? 0;
+                    const isFinalReleased =
+                      card?.status === 'Final Evaluation Released';
+                    const qFinalScore = isFinalReleased
+                      ? calculateRoleWeightedScore(card!.items, 'ceo', card!.status) ||
+                        (card!.totalWeightedScore <= MAX_SCORE
+                          ? card!.totalWeightedScore
+                          : Math.round((card!.totalWeightedScore / 20) * 100) / 100)
+                      : 0;
                     const contrib =
-                      Math.round(((qScore * wt) / 100) * 100) / 100;
+                      Math.round(((qFinalScore * wt) / 100) * 100) / 100;
+                    const isSelected = q === selectedQuarter;
                     return (
-                      <div
+                      <button
+                        type="button"
                         key={q}
-                        className={`p-2.5 rounded-lg border text-xs ${
-                          q === quarter
-                            ? 'bg-sky-50 border-sky-300'
-                            : 'bg-neutral-50 border-neutral-200'
+                        onClick={() => requestQuarterSwitch(q)}
+                        className={`text-left p-2.5 rounded-lg border text-xs transition-all cursor-pointer ${
+                          isSelected
+                            ? 'bg-sky-50 border-sky-400 ring-2 ring-sky-200'
+                            : 'bg-neutral-50 border-neutral-200 hover:border-sky-300 hover:bg-sky-50/40'
                         }`}
                       >
                         <div className="flex items-center justify-between font-bold text-neutral-900">
-                          <span>{q}</span>
+                          <span>
+                            {q} {isSelected ? '(Active)' : ''}
+                          </span>
                           <span className="font-mono text-sky-700">{wt}% wt</span>
                         </div>
                         <div className="font-mono text-sm font-extrabold text-neutral-900 mt-1">
-                          {card ? `${qScore}%` : 'Not Released'}
+                          {!card
+                            ? 'KPI Not Released'
+                            : isFinalReleased
+                            ? `${qFinalScore.toFixed(2)} / ${MAX_SCORE}`
+                            : getLifecycleLabel(card.status)}
                         </div>
-                        <div className="text-[10px] text-neutral-500 font-mono">
-                          Contribution: {contrib}%
+                        <div className="text-[10px] text-neutral-500 font-mono mt-0.5">
+                          {isFinalReleased
+                            ? `Yearly Contribution: ${contrib.toFixed(2)} / ${MAX_SCORE}`
+                            : card?.draftSavedAt && card.status === 'Draft'
+                            ? 'Draft saved'
+                            : 'Counts after CEO release'}
                         </div>
-                      </div>
+                      </button>
                     );
                   })}
                 </div>
@@ -792,277 +1014,447 @@ export const PerformModule: React.FC<{
                 .map((sc) => sc.quarter);
               return (
                 <EmptyState
-                  title={`No Active Scorecard for ${fiscalYear} (${quarter})`}
+                  title={`No Active Scorecard for ${fiscalYear} (${selectedQuarter})`}
                   description={
                     releasedQuartersForMe.length > 0
                       ? `Your KPIs have been released for ${releasedQuartersForMe.join(
                           ', '
-                        )} (${fiscalYear}). Switch the Fiscal Quarter selector in the top bar to view your released KPIs, or initialize ${quarter} below.`
-                      : `Initialize your Level ${currentEmployee.level} 15-KPI appraisal matrix (100% total weightage) from the pre-seeded Master KPI Catalog.`
+                        )} (${fiscalYear}). Click a released quarter above to begin your self-evaluation.`
+                      : `Your KPIs for ${fiscalYear} (${selectedQuarter}) have not been released by Admin yet.`
                   }
                   icon={<Sparkles className="w-6 h-6 text-sky-600" />}
                   action={
-                    <Button
-                      variant="primary"
-                      icon={<Target className="w-4 h-4" />}
-                      onClick={() => initializeScorecardForEmployee(currentEmployee)}
-                    >
-                      Initialize My 15-KPI Scorecard ({fiscalYear} {quarter})
-                    </Button>
+                    isAdmin ? (
+                      <Button
+                        variant="primary"
+                        icon={<Target className="w-4 h-4" />}
+                        onClick={() => initializeScorecardForEmployee(currentEmployee)}
+                      >
+                        Initialize My 15-KPI Scorecard ({fiscalYear} {selectedQuarter})
+                      </Button>
+                    ) : undefined
                   }
                 />
               );
             })()
-          ) : (
-            <>
-              {/* Scorecard Summary Header */}
-              <Card>
-                <div className="flex flex-wrap items-center justify-between gap-4">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <h3 className="text-base font-bold text-neutral-900">
-                        {myScorecard.employeeName} ({myScorecard.employeeEcode})
-                      </h3>
-                      <Badge variant="info">
-                        Level {myScorecard.employeeLevel} (15 KPIs)
-                      </Badge>
-                      <Badge
-                        variant={
-                          myScorecard.status === 'Final Evaluation Released'
-                            ? 'success'
-                            : myScorecard.status === 'Draft'
-                            ? 'neutral'
-                            : 'warning'
-                        }
-                      >
-                        {myScorecard.status}
-                      </Badge>
-                    </div>
-                    <p className="text-xs text-neutral-500 mt-1">
-                      Cycle: <strong>{fiscalYear}</strong> •{' '}
-                      <strong>{quarter}</strong>
-                    </p>
-                  </div>
+          ) : (() => {
+            const workingItems =
+              selfDraftItems || sanitizeItemsForSelfEval(myScorecard);
+            const isEditable = myScorecard.status === 'Draft';
+            const isFinalReleased =
+              myScorecard.status === 'Final Evaluation Released';
+            const selfWeightedScore = calculateRoleWeightedScore(
+              workingItems,
+              'self',
+              myScorecard.status
+            );
+            const releasedFinalScore = isFinalReleased
+              ? calculateRoleWeightedScore(
+                  myScorecard.items,
+                  'ceo',
+                  myScorecard.status
+                ) || myScorecard.totalWeightedScore
+              : null;
 
-                  <div className="flex flex-wrap items-center gap-3">
-                    <div className="px-4 py-2 bg-neutral-100 border border-neutral-200 rounded-lg text-right">
-                      <div className="text-[10px] font-bold uppercase text-neutral-500">
-                        Total Weighted Score
-                      </div>
-                      <div className="text-lg font-extrabold text-neutral-900">
-                        {myScorecard.totalWeightedScore.toFixed(2)}%
-                      </div>
-                    </div>
-
-                    <div className="px-4 py-2 bg-neutral-900 text-white rounded-lg text-center">
-                      <div className="text-[10px] font-bold uppercase text-sky-400">
-                        Grade
-                      </div>
-                      <div className="text-lg font-extrabold">
-                        {myScorecard.grade}
-                      </div>
-                    </div>
-
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      icon={<MessageSquare className="w-4 h-4" />}
-                      onClick={() =>
-                        setActiveChatKpi({
-                          scorecardId: myScorecard.id,
-                          title: `General Scorecard Thread (${myScorecard.employeeEcode})`,
-                        })
-                      }
-                    >
-                      Comments
-                    </Button>
-
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      icon={<Printer className="w-4 h-4" />}
-                      onClick={() => setPrintScorecard(myScorecard)}
-                    >
-                      Print View
-                    </Button>
-
-                    {myScorecard.status === 'Draft' && (
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        icon={<Send className="w-4 h-4" />}
-                        onClick={() =>
-                          handleEmployeeSubmitToManager(myScorecard)
-                        }
-                      >
-                        Submit to Manager
-                      </Button>
-                    )}
-                  </div>
-                </div>
-
-                {/* 5-Stage Lifecycle Stepper Bar */}
-                <div className="mt-4 pt-4 border-t border-neutral-200 grid grid-cols-5 gap-2">
-                  {LIFECYCLE_STAGES.map((stage, idx) => {
-                    const currentIdx = LIFECYCLE_STAGES.indexOf(
-                      myScorecard.status
-                    );
-                    const isCompleted = idx <= currentIdx;
-                    return (
-                      <div
-                        key={stage}
-                        className={`p-2 rounded-lg border text-center text-xs font-bold ${
-                          idx === currentIdx
-                            ? 'bg-neutral-900 text-white border-neutral-900'
-                            : isCompleted
-                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                            : 'bg-neutral-50 text-neutral-400 border-neutral-200'
-                        }`}
-                      >
-                        {idx + 1}. {stage}
-                      </div>
-                    );
-                  })}
-                </div>
-              </Card>
-
-              {/* 15 KPI Interactive Rows */}
-              <Card
-                title="15-KPI Self-Appraisal Matrix & Justification Ledger"
-                subtitle="Enter your actual achievement values to run the real-time scoring calculator. Mandatory justification notes are required for every KPI before submission."
-              >
-                <Table
-                  headers={[
-                    '#',
-                    'KPI & Pillar',
-                    'Target',
-                    'Actual Input',
-                    'Weight',
-                    'Self Score',
-                    'Mandatory Self-Review Justification',
-                    'KPI Chat',
-                  ]}
-                >
-                  {myScorecard.items.map((item, idx) => {
-                    const masterKpi = kpiMasters.find(
-                      (k) => k.id === item.kpiId
-                    );
-                    const effTitle = item.title || masterKpi?.title;
-                    const effDesc = item.description || masterKpi?.description;
-                    const effCategory = item.category || masterKpi?.category;
-                    const effShowTarget =
-                      item.showTarget !== undefined
-                        ? item.showTarget
-                        : masterKpi?.showTarget !== false;
-                    const effTargetType = resolveTargetValueType(
-                      item.targetType ? item : masterKpi || item
-                    );
-                    const isHighImpact = item.weightage >= 8;
-                    const isEditable = myScorecard.status === 'Draft';
-
-                    return (
-                      <tr
-                        key={item.kpiId}
-                        className={
-                          isHighImpact ? 'bg-amber-50/30 hover:bg-amber-50/60' : 'hover:bg-neutral-50'
-                        }
-                      >
-                        <td className="px-3 py-3 text-xs font-mono text-neutral-500">
-                          {idx + 1}
-                        </td>
-                        <td className="px-3 py-3 max-w-xs">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="text-xs font-bold text-neutral-900">
-                              {effTitle}
-                            </span>
-                            {isHighImpact && (
-                              <Badge variant="warning">High Impact</Badge>
-                            )}
-                          </div>
-                          <div className="text-[11px] text-neutral-500 mt-0.5">
-                            {effCategory} — {effDesc}
-                          </div>
-                        </td>
-                        <td className="px-3 py-3 text-xs font-mono whitespace-nowrap">
-                          {formatTargetDisplay(
-                            item.target,
-                            effTargetType,
-                            item.unit,
-                            effShowTarget
-                          )}
-                        </td>
-                        <td className="px-3 py-3 w-32">
-                          <input
-                            type="number"
-                            step="any"
-                            disabled={!isEditable}
-                            value={item.actual}
-                            onChange={(e) =>
-                              handleUpdateScorecardItem(
-                                myScorecard,
-                                item.kpiId,
-                                { actual: Number(e.target.value) }
-                              )
-                            }
-                            className="w-24 px-2.5 py-1.5 text-xs font-mono font-bold border border-neutral-300 rounded-lg disabled:bg-neutral-100"
-                          />
-                        </td>
-                        <td className="px-3 py-3 text-xs font-mono font-bold">
-                          {item.weightage}%
-                        </td>
-                        <td className="px-3 py-3">
-                          <Badge
-                            variant={
-                              item.selfScore >= 85
-                                ? 'success'
-                                : item.selfScore >= 70
-                                ? 'info'
-                                : 'warning'
-                            }
-                            className="font-mono"
-                          >
-                            {item.selfScore.toFixed(1)} pts
+            return (
+              <>
+                {/* Scorecard Summary Header */}
+                <Card>
+                  <div className="flex flex-wrap items-center justify-between gap-4">
+                    <div>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h3 className="text-base font-bold text-neutral-900">
+                          {myScorecard.employeeName} ({myScorecard.employeeEcode})
+                        </h3>
+                        <Badge variant="info">
+                          Level {myScorecard.employeeLevel} ({workingItems.length} KPIs)
+                        </Badge>
+                        <Badge
+                          variant={
+                            isFinalReleased
+                              ? 'success'
+                              : isEditable
+                              ? 'neutral'
+                              : 'warning'
+                          }
+                        >
+                          {getLifecycleLabel(myScorecard.status)}
+                        </Badge>
+                        {isEditable && hasUnsavedDraft && (
+                          <Badge variant="warning">Unsaved Changes</Badge>
+                        )}
+                        {isEditable && !hasUnsavedDraft && myScorecard.draftSavedAt && (
+                          <Badge variant="success">
+                            Draft Saved {new Date(myScorecard.draftSavedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                           </Badge>
-                        </td>
-                        <td className="px-3 py-3 min-w-[240px]">
-                          <input
-                            type="text"
-                            disabled={!isEditable}
-                            value={item.selfJustification || ''}
-                            onChange={(e) =>
-                              handleUpdateScorecardItem(
-                                myScorecard,
-                                item.kpiId,
-                                { selfJustification: e.target.value }
-                              )
-                            }
-                            placeholder="Mandatory justification note..."
-                            className="w-full px-2.5 py-1.5 text-xs border border-neutral-300 rounded-lg disabled:bg-neutral-100"
-                          />
-                        </td>
-                        <td className="px-3 py-3">
+                        )}
+                      </div>
+                      <p className="text-xs text-neutral-500 mt-1">
+                        Cycle: <strong>{fiscalYear}</strong> •{' '}
+                        <strong>{selectedQuarter}</strong> • Scoring Scale:{' '}
+                        <strong>Out of {MAX_SCORE}</strong>
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <div className="px-3.5 py-2 bg-neutral-100 border border-neutral-200 rounded-lg text-right">
+                        <div className="text-[10px] font-bold uppercase text-neutral-500">
+                          Self Weighted Score
+                        </div>
+                        <div className="text-base font-extrabold text-neutral-900 font-mono">
+                          {selfWeightedScore.toFixed(2)} / {MAX_SCORE}
+                        </div>
+                      </div>
+
+                      {isFinalReleased && releasedFinalScore !== null ? (
+                        <>
+                          <div className="px-3.5 py-2 bg-emerald-50 border border-emerald-300 rounded-lg text-right">
+                            <div className="text-[10px] font-bold uppercase text-emerald-700">
+                              Final Released Score
+                            </div>
+                            <div className="text-base font-extrabold text-emerald-900 font-mono">
+                              {releasedFinalScore.toFixed(2)} / {MAX_SCORE}
+                            </div>
+                          </div>
+                          <div className="px-3.5 py-2 bg-neutral-900 text-white rounded-lg text-center">
+                            <div className="text-[10px] font-bold uppercase text-sky-400">
+                              Final Grade
+                            </div>
+                            <div className="text-base font-extrabold">
+                              {myScorecard.grade}
+                            </div>
+                          </div>
+                        </>
+                      ) : (
+                        <div className="px-3.5 py-2 bg-amber-50 border border-amber-200 rounded-lg text-right">
+                          <div className="text-[10px] font-bold uppercase text-amber-700">
+                            Final Quarterly Score
+                          </div>
+                          <div className="text-xs font-bold text-amber-900">
+                            Visible after CEO Release
+                          </div>
+                        </div>
+                      )}
+
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        icon={<MessageSquare className="w-4 h-4" />}
+                        onClick={() =>
+                          setActiveChatKpi({
+                            scorecardId: myScorecard.id,
+                            title: `General Scorecard Thread (${myScorecard.employeeEcode} • ${selectedQuarter})`,
+                          })
+                        }
+                      >
+                        Comments
+                      </Button>
+
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        icon={<Printer className="w-4 h-4" />}
+                        onClick={() => {
+                          setPrintViewerRole('employee');
+                          setPrintScorecard(myScorecard);
+                        }}
+                      >
+                        Print View
+                      </Button>
+
+                      {isEditable && (
+                        <>
                           <Button
-                            size="xs"
                             variant="outline"
-                            icon={<MessageSquare className="w-3 h-3" />}
+                            size="sm"
+                            icon={<Save className="w-4 h-4" />}
+                            disabled={savingDraft}
+                            onClick={() => handleSaveSelfDraft(myScorecard)}
+                          >
+                            {savingDraft ? 'Saving...' : 'Save Draft'}
+                          </Button>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            icon={<Send className="w-4 h-4" />}
                             onClick={() =>
-                              setActiveChatKpi({
-                                scorecardId: myScorecard.id,
-                                kpiId: item.kpiId,
-                                title: `${item.kpiId}: ${item.title}`,
-                              })
+                              handleEmployeeSubmitToManager(myScorecard)
                             }
                           >
-                            Chat
+                            Submit to Manager
                           </Button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </Table>
-              </Card>
-            </>
-          )}
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* 5-Stage Lifecycle Stepper Bar */}
+                  <div className="mt-4 pt-4 border-t border-neutral-200 grid grid-cols-2 sm:grid-cols-5 gap-2">
+                    {LIFECYCLE_STAGES.map((stage, idx) => {
+                      const currentIdx = LIFECYCLE_STAGES.indexOf(
+                        myScorecard.status
+                      );
+                      const isCompleted = idx <= currentIdx;
+                      return (
+                        <div
+                          key={stage}
+                          className={`p-2 rounded-lg border text-center text-xs font-bold ${
+                            idx === currentIdx
+                              ? 'bg-neutral-900 text-white border-neutral-900'
+                              : isCompleted
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                              : 'bg-neutral-50 text-neutral-400 border-neutral-200'
+                          }`}
+                        >
+                          {idx + 1}. {getLifecycleLabel(stage)}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </Card>
+
+                {/* KPI Self-Evaluation Matrix */}
+                <Card
+                  title={`${selectedQuarter} KPI Self-Evaluation Matrix (Score Out of ${MAX_SCORE})`}
+                  subtitle={
+                    isEditable
+                      ? `Enter your achieved target value wherever specified, assign your own Self Score (0 to ${MAX_SCORE}), and provide justification. Save as draft anytime or submit to your Reporting Manager.`
+                      : isFinalReleased
+                      ? 'Your final quarterly score has been officially released by the CEO and included in your yearly KPI calculation.'
+                      : 'Your self-evaluation has been submitted. Manager and CEO scores remain confidential until the CEO releases your final quarterly score.'
+                  }
+                >
+                  <Table
+                    headers={[
+                      '#',
+                      'KPI & Pillar',
+                      'Target',
+                      'Achieved Target',
+                      'Weight',
+                      `Self Score (/${MAX_SCORE})`,
+                      ...(isFinalReleased ? [`Final Score (/${MAX_SCORE})`] : []),
+                      'Justification',
+                      'KPI Chat',
+                    ]}
+                  >
+                    {workingItems.map((item, idx) => {
+                      const masterKpi = kpiMasters.find(
+                        (k) => k.id === item.kpiId
+                      );
+                      const effTitle = item.title || masterKpi?.title;
+                      const effDesc = item.description || masterKpi?.description;
+                      const effCategory = item.category || masterKpi?.category;
+                      const effShowTarget =
+                        item.showTarget !== undefined
+                          ? item.showTarget
+                          : masterKpi?.showTarget !== false;
+                      const effTargetType = resolveTargetValueType(
+                        item.targetType ? item : masterKpi || item
+                      );
+                      const formattedTarget = formatTargetDisplay(
+                        item.target,
+                        effTargetType,
+                        item.unit,
+                        effShowTarget
+                      );
+                      const hasTargetValue = formattedTarget.trim() !== '';
+                      const isHighImpact = item.weightage >= 8;
+                      const kpiChatCount = comments.filter(
+                        (c) =>
+                          c.scorecardId === myScorecard.id &&
+                          c.kpiId === item.kpiId
+                      ).length;
+                      const cleanSelf = getCleanSelfScore(
+                        item,
+                        myScorecard.status
+                      );
+                      const cleanCeo = getCleanCeoScore(item);
+
+                      return (
+                        <tr
+                          key={item.kpiId}
+                          className={
+                            isHighImpact
+                              ? 'bg-amber-50/30 hover:bg-amber-50/60'
+                              : 'hover:bg-neutral-50'
+                          }
+                        >
+                          <td className="px-3 py-3 text-xs font-mono text-neutral-500">
+                            {idx + 1}
+                          </td>
+                          <td className="px-3 py-3 max-w-xs">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-xs font-bold text-neutral-900">
+                                {effTitle}
+                              </span>
+                              {isHighImpact && (
+                                <Badge variant="warning">High Impact</Badge>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-neutral-500 mt-0.5">
+                              {effCategory} — {effDesc}
+                            </div>
+                          </td>
+                          <td className="px-3 py-3 text-xs font-mono whitespace-nowrap">
+                            {hasTargetValue ? formattedTarget : '—'}
+                          </td>
+                          <td className="px-3 py-3 w-36">
+                            {hasTargetValue ? (
+                              effTargetType === 'Text' ? (
+                                <input
+                                  type="text"
+                                  disabled={!isEditable}
+                                  value={
+                                    item.actual !== undefined &&
+                                    item.actual !== null
+                                      ? String(item.actual)
+                                      : ''
+                                  }
+                                  placeholder="Achieved value..."
+                                  onChange={(e) =>
+                                    handleUpdateSelfDraftItem(item.kpiId, {
+                                      actual: e.target.value,
+                                    })
+                                  }
+                                  className="w-32 px-2.5 py-1.5 text-xs border border-neutral-300 rounded-lg disabled:bg-neutral-100"
+                                />
+                              ) : (
+                                <div className="flex items-center gap-1">
+                                  <input
+                                    type="number"
+                                    step="any"
+                                    disabled={!isEditable}
+                                    value={
+                                      item.actual !== undefined &&
+                                      item.actual !== null &&
+                                      String(item.actual) !== ''
+                                        ? item.actual
+                                        : ''
+                                    }
+                                    placeholder="Enter..."
+                                    onChange={(e) =>
+                                      handleUpdateSelfDraftItem(item.kpiId, {
+                                        actual:
+                                          e.target.value === ''
+                                            ? ''
+                                            : Number(e.target.value),
+                                      })
+                                    }
+                                    className="w-24 px-2.5 py-1.5 text-xs font-mono font-bold border border-neutral-300 rounded-lg disabled:bg-neutral-100"
+                                  />
+                                  {effTargetType === 'Percentage' && (
+                                    <span className="text-xs font-mono text-neutral-500">
+                                      %
+                                    </span>
+                                  )}
+                                </div>
+                              )
+                            ) : (
+                              <span className="text-xs text-neutral-400 font-mono">
+                                —
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-3 py-3 text-xs font-mono font-bold">
+                            {item.weightage}%
+                          </td>
+                          <td className="px-3 py-3 w-28">
+                            {isEditable ? (
+                              <div className="flex items-center gap-1">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={MAX_SCORE}
+                                  step="0.1"
+                                  value={cleanSelf !== null ? cleanSelf : ''}
+                                  placeholder={`0–${MAX_SCORE}`}
+                                  onChange={(e) => {
+                                    const raw = e.target.value;
+                                    if (raw === '') {
+                                      handleUpdateSelfDraftItem(item.kpiId, {
+                                        selfScore: null,
+                                        selfScoreEntered: true,
+                                      });
+                                    } else {
+                                      const parsed = Number(raw);
+                                      if (Number.isFinite(parsed)) {
+                                        const clamped = Math.max(
+                                          0,
+                                          Math.min(MAX_SCORE, parsed)
+                                        );
+                                        handleUpdateSelfDraftItem(item.kpiId, {
+                                          selfScore: clamped,
+                                          selfScoreEntered: true,
+                                        });
+                                      }
+                                    }
+                                  }}
+                                  className="w-20 px-2 py-1.5 text-xs font-mono font-bold border border-neutral-300 rounded-lg"
+                                />
+                                <span className="text-[11px] font-mono text-neutral-400">
+                                  /{MAX_SCORE}
+                                </span>
+                              </div>
+                            ) : (
+                              <Badge
+                                variant={
+                                  (cleanSelf ?? 0) >= 4
+                                    ? 'success'
+                                    : (cleanSelf ?? 0) >= 3
+                                    ? 'info'
+                                    : 'warning'
+                                }
+                                className="font-mono"
+                              >
+                                {formatScoreOutOf5(cleanSelf, 1)}
+                              </Badge>
+                            )}
+                          </td>
+                          {isFinalReleased && (
+                            <td className="px-3 py-3">
+                              <Badge variant="success" className="font-mono">
+                                {formatScoreOutOf5(cleanCeo, 1)}
+                              </Badge>
+                            </td>
+                          )}
+                          <td className="px-3 py-3 min-w-[240px]">
+                            <input
+                              type="text"
+                              disabled={!isEditable}
+                              value={item.selfJustification || ''}
+                              onChange={(e) =>
+                                handleUpdateSelfDraftItem(item.kpiId, {
+                                  selfJustification: e.target.value,
+                                })
+                              }
+                              placeholder="Enter justification for your score..."
+                              className="w-full px-2.5 py-1.5 text-xs border border-neutral-300 rounded-lg disabled:bg-neutral-100"
+                            />
+                          </td>
+                          <td className="px-3 py-3">
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              icon={<MessageSquare className="w-3 h-3" />}
+                              onClick={() =>
+                                setActiveChatKpi({
+                                  scorecardId: myScorecard.id,
+                                  kpiId: item.kpiId,
+                                  title: `${selectedQuarter} • ${effTitle}`,
+                                })
+                              }
+                            >
+                              Chat{kpiChatCount > 0 ? ` (${kpiChatCount})` : ''}
+                            </Button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </Table>
+                </Card>
+              </>
+            );
+          })()}
         </div>
       )}
 
@@ -1070,7 +1462,7 @@ export const PerformModule: React.FC<{
       {activeTab === 'manager-hub' && isManager && (
         <Card
           title="Manager Team Hub — Scorecards, Target Setting & 1:1 Reviews"
-          subtitle={`Manage direct report scorecards for ${fiscalYear} (${quarter}), calibrate scores, and record 1:1 discussion notes.`}
+          subtitle={`Review direct report self-evaluations for ${fiscalYear} (${selectedQuarter}), assign Manager Scores (out of ${MAX_SCORE}, hidden from employee), and submit to CEO.`}
           action={
             <div className="flex items-center gap-2">
               <select
@@ -1081,46 +1473,17 @@ export const PerformModule: React.FC<{
                 <option value="ALL">All Lifecycle Stages</option>
                 {LIFECYCLE_STAGES.map((s) => (
                   <option key={s} value={s}>
-                    {s}
+                    {getLifecycleLabel(s)}
                   </option>
                 ))}
               </select>
             </div>
           }
         >
-          {/* Quick Provision Scorecard Bar for employees without a scorecard in this cycle */}
-          <div className="mb-4 p-3 bg-neutral-50 border border-neutral-200 rounded-lg flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs text-neutral-700 font-medium">
-              Need to initialize a scorecard for a team member in{' '}
-              <strong>
-                {fiscalYear} ({quarter})
-              </strong>
-              ?
-            </span>
-            <div className="flex flex-wrap items-center gap-1.5">
-              {employees
-                .filter(
-                  (e) =>
-                    e.level > 0 &&
-                    !cycleScorecards.some((sc) => sc.employeeId === e.id)
-                )
-                .map((emp) => (
-                  <Button
-                    key={emp.id}
-                    size="xs"
-                    variant="outline"
-                    onClick={() => initializeScorecardForEmployee(emp)}
-                  >
-                    + Initialize {emp.name} ({emp.ecode})
-                  </Button>
-                ))}
-            </div>
-          </div>
-
           {teamScorecards.length === 0 ? (
             <EmptyState
               title="No Team Scorecards Found for Selected Filter"
-              description="Initialize a scorecard above or adjust the stage filter."
+              description="Once Admin releases KPIs for this quarter, your team's scorecards will appear here."
             />
           ) : (
             <Table
@@ -1128,91 +1491,102 @@ export const PerformModule: React.FC<{
                 'Employee',
                 'Level & Dept',
                 'Lifecycle Stage',
-                'Weighted Score',
-                'Grade',
+                `Self Score (/${MAX_SCORE})`,
+                `Manager Score (/${MAX_SCORE})`,
                 'Actions',
               ]}
             >
-              {teamScorecards.map((sc) => (
-                <tr key={sc.id} className="hover:bg-neutral-50">
-                  <td className="px-4 py-3">
-                    <div className="text-xs font-bold text-neutral-900">
-                      {sc.employeeName}
-                    </div>
-                    <div className="text-[11px] font-mono text-neutral-500">
-                      {sc.employeeEcode}
-                    </div>
-                  </td>
-                  <td className="px-4 py-3 text-xs">
-                    <Badge variant="info">Level {sc.employeeLevel}</Badge>{' '}
-                    <span className="text-neutral-600 ml-1">
-                      {sc.department}
-                    </span>
-                  </td>
-                  <td className="px-4 py-3">
-                    <Badge
-                      variant={
-                        sc.status === 'Final Evaluation Released'
-                          ? 'success'
-                          : sc.status === 'Draft'
-                          ? 'neutral'
-                          : 'warning'
-                      }
-                    >
-                      {sc.status}
-                    </Badge>
-                  </td>
-                  <td className="px-4 py-3 text-xs font-mono font-bold">
-                    {sc.totalWeightedScore.toFixed(2)}%
-                  </td>
-                  <td className="px-4 py-3">
-                    <Badge variant="success">{sc.grade}</Badge>
-                  </td>
-                  <td className="px-4 py-3">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        onClick={() => setTargetModalSc(sc)}
+              {teamScorecards.map((sc) => {
+                const selfW = calculateRoleWeightedScore(sc.items, 'self', sc.status);
+                const mgrHasAny = sc.items.some((i) => getCleanManagerScore(i) !== null);
+                const mgrW = mgrHasAny
+                  ? calculateRoleWeightedScore(sc.items, 'manager', sc.status)
+                  : null;
+                return (
+                  <tr key={sc.id} className="hover:bg-neutral-50">
+                    <td className="px-4 py-3">
+                      <div className="text-xs font-bold text-neutral-900">
+                        {sc.employeeName}
+                      </div>
+                      <div className="text-[11px] font-mono text-neutral-500">
+                        {sc.employeeEcode}
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 text-xs">
+                      <Badge variant="info">Level {sc.employeeLevel}</Badge>{' '}
+                      <span className="text-neutral-600 ml-1">
+                        {sc.department}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3">
+                      <Badge
+                        variant={
+                          sc.status === 'Final Evaluation Released'
+                            ? 'success'
+                            : sc.status === 'Draft'
+                            ? 'neutral'
+                            : 'warning'
+                        }
                       >
-                        Set Targets
-                      </Button>
-                      <Button
-                        size="xs"
-                        variant="primary"
-                        onClick={() => {
-                          setReviewingScorecard(sc);
-                          setManager1on1Notes(sc.manager1on1Notes || '');
-                          setCeoCalibrationNotes(sc.ceoCalibrationNotes || '');
-                        }}
-                      >
-                        Review & Calibrate
-                      </Button>
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        icon={<Printer className="w-3 h-3" />}
-                        onClick={() => setPrintScorecard(sc)}
-                      >
-                        Print
-                      </Button>
-                      {isAdmin && (
+                        {getLifecycleLabel(sc.status)}
+                      </Badge>
+                    </td>
+                    <td className="px-4 py-3 text-xs font-mono font-bold">
+                      {formatScoreOutOf5(selfW, 2)}
+                    </td>
+                    <td className="px-4 py-3 text-xs font-mono font-bold text-sky-800">
+                      {mgrW !== null ? formatScoreOutOf5(mgrW, 2) : 'Pending'}
+                    </td>
+                    <td className="px-4 py-3">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <Button
                           size="xs"
-                          variant="danger"
-                          icon={<RotateCcw className="w-3 h-3" />}
+                          variant="outline"
+                          onClick={() => setTargetModalSc(sc)}
+                        >
+                          Set Targets
+                        </Button>
+                        <Button
+                          size="xs"
+                          variant="primary"
                           onClick={() => {
-                            setOverrideSc(sc);
-                            setOverrideTargetStage('Draft');
+                            setReviewMode('manager');
+                            setReviewingScorecard(sc);
+                            setManager1on1Notes(sc.manager1on1Notes || '');
+                            setCeoCalibrationNotes(sc.ceoCalibrationNotes || '');
                           }}
                         >
-                          Override State
+                          Review & Score
                         </Button>
-                      )}
-                    </div>
-                  </td>
-                </tr>
-              ))}
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          icon={<Printer className="w-3 h-3" />}
+                          onClick={() => {
+                            setPrintViewerRole(isAdmin ? 'admin' : isCEO ? 'ceo' : 'manager');
+                            setPrintScorecard(sc);
+                          }}
+                        >
+                          Print
+                        </Button>
+                        {isAdmin && (
+                          <Button
+                            size="xs"
+                            variant="danger"
+                            icon={<RotateCcw className="w-3 h-3" />}
+                            onClick={() => {
+                              setOverrideSc(sc);
+                              setOverrideTargetStage('Draft');
+                            }}
+                          >
+                            Override State
+                          </Button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
             </Table>
           )}
         </Card>
@@ -1221,13 +1595,13 @@ export const PerformModule: React.FC<{
       {/* TAB 3: CEO EXECUTIVE TAB */}
       {activeTab === 'ceo-executive' && (
         <Card
-          title="CEO Executive Calibration & Final Evaluation Release Matrix"
-          subtitle={`Organization-wide scorecards for ${fiscalYear} (${quarter}). Execute executive calibration and release final grades.`}
+          title="CEO Final Evaluation & Final Score Release Matrix"
+          subtitle={`Organization-wide scorecards for ${fiscalYear} (${selectedQuarter}). Review self & manager scores (out of ${MAX_SCORE}), assign CEO Final Scores, and click "Release Final Score" to publish to employees.`}
         >
           {cycleScorecards.length === 0 ? (
             <EmptyState
               title="No Organizational Scorecards in Current Cycle"
-              description="Once scorecards are initialized and reviewed, they appear here for executive calibration and final release."
+              description="Once scorecards are initialized and reviewed, they appear here for CEO final evaluation and release."
             />
           ) : (
             <Table
@@ -1235,97 +1609,121 @@ export const PerformModule: React.FC<{
                 'Employee & E-Code',
                 'Department & Level',
                 'Lifecycle Stage',
-                'Calibrated Score',
-                'Letter Grade',
+                `Self (/${MAX_SCORE})`,
+                `Manager (/${MAX_SCORE})`,
+                `CEO Final (/${MAX_SCORE})`,
                 'Executive Controls',
               ]}
             >
-              {cycleScorecards.map((sc) => (
-                <tr key={sc.id} className="hover:bg-neutral-50">
-                  <td className="px-4 py-3">
-                    <div className="text-xs font-bold text-neutral-900">
-                      {sc.employeeName}
-                    </div>
-                    <div className="text-[11px] font-mono text-neutral-500">
-                      {sc.employeeEcode}
-                    </div>
-                  </td>
-                  <td className="px-4 py-3 text-xs">
-                    {sc.department} •{' '}
-                    <Badge variant="neutral">L{sc.employeeLevel}</Badge>
-                  </td>
-                  <td className="px-4 py-3">
-                    <Badge
-                      variant={
-                        sc.status === 'Final Evaluation Released'
-                          ? 'success'
-                          : 'info'
-                      }
-                    >
-                      {sc.status}
-                    </Badge>
-                  </td>
-                  <td className="px-4 py-3 text-xs font-mono font-bold">
-                    {sc.totalWeightedScore.toFixed(2)}%
-                  </td>
-                  <td className="px-4 py-3">
-                    <Badge variant="success" className="text-xs">
-                      Grade {sc.grade}
-                    </Badge>
-                  </td>
-                  <td className="px-4 py-3">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {(isCEO || isAdmin) && (
-                        <>
-                          <Button
-                            size="xs"
-                            variant="outline"
-                            onClick={() => {
-                              setReviewingScorecard(sc);
-                              setManager1on1Notes(sc.manager1on1Notes || '');
-                              setCeoCalibrationNotes(
-                                sc.ceoCalibrationNotes || ''
-                              );
-                            }}
-                          >
-                            Calibrate Scores
-                          </Button>
-                          {sc.status !== 'Final Evaluation Released' && (
+              {cycleScorecards.map((sc) => {
+                const selfW = calculateRoleWeightedScore(sc.items, 'self', sc.status);
+                const mgrHasAny = sc.items.some((i) => getCleanManagerScore(i) !== null);
+                const mgrW = mgrHasAny
+                  ? calculateRoleWeightedScore(sc.items, 'manager', sc.status)
+                  : null;
+                const ceoHasAny = sc.items.some((i) => getCleanCeoScore(i) !== null);
+                const ceoW = ceoHasAny
+                  ? calculateRoleWeightedScore(sc.items, 'ceo', sc.status)
+                  : null;
+                return (
+                  <tr key={sc.id} className="hover:bg-neutral-50">
+                    <td className="px-4 py-3">
+                      <div className="text-xs font-bold text-neutral-900">
+                        {sc.employeeName}
+                      </div>
+                      <div className="text-[11px] font-mono text-neutral-500">
+                        {sc.employeeEcode}
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 text-xs">
+                      {sc.department} •{' '}
+                      <Badge variant="neutral">L{sc.employeeLevel}</Badge>
+                    </td>
+                    <td className="px-4 py-3">
+                      <Badge
+                        variant={
+                          sc.status === 'Final Evaluation Released'
+                            ? 'success'
+                            : 'info'
+                        }
+                      >
+                        {getLifecycleLabel(sc.status)}
+                      </Badge>
+                    </td>
+                    <td className="px-4 py-3 text-xs font-mono">
+                      {formatScoreOutOf5(selfW, 2)}
+                    </td>
+                    <td className="px-4 py-3 text-xs font-mono text-sky-800">
+                      {mgrW !== null ? formatScoreOutOf5(mgrW, 2) : '—'}
+                    </td>
+                    <td className="px-4 py-3 text-xs font-mono font-bold text-emerald-800">
+                      {ceoW !== null ? (
+                        <div className="flex items-center gap-1.5">
+                          <span>{formatScoreOutOf5(ceoW, 2)}</span>
+                          <Badge variant="success">{sc.grade}</Badge>
+                        </div>
+                      ) : (
+                        'Pending'
+                      )}
+                    </td>
+                    <td className="px-4 py-3">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {(isCEO || isAdmin) && (
+                          <>
                             <Button
                               size="xs"
-                              variant="success"
-                              icon={<CheckCircle2 className="w-3 h-3" />}
-                              onClick={() => handleFinalRelease(sc)}
+                              variant="outline"
+                              onClick={() => {
+                                setReviewMode('ceo');
+                                setReviewingScorecard(sc);
+                                setManager1on1Notes(sc.manager1on1Notes || '');
+                                setCeoCalibrationNotes(
+                                  sc.ceoCalibrationNotes || ''
+                                );
+                              }}
                             >
-                              Final Release
+                              CEO Evaluate
                             </Button>
-                          )}
-                        </>
-                      )}
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        icon={<Printer className="w-3 h-3" />}
-                        onClick={() => setPrintScorecard(sc)}
-                      >
-                        Print
-                      </Button>
-                      {isAdmin && (
+                            {sc.status !== 'Final Evaluation Released' && (
+                              <Button
+                                size="xs"
+                                variant="success"
+                                icon={<CheckCircle2 className="w-3 h-3" />}
+                                onClick={() => handleFinalRelease(sc)}
+                              >
+                                Release Final Score
+                              </Button>
+                            )}
+                          </>
+                        )}
                         <Button
                           size="xs"
-                          variant="danger"
+                          variant="outline"
+                          icon={<Printer className="w-3 h-3" />}
                           onClick={() => {
-                            setOverrideSc(sc);
-                            setOverrideTargetStage('Draft');
+                            setPrintViewerRole(isAdmin ? 'admin' : 'ceo');
+                            setPrintScorecard(sc);
                           }}
                         >
-                          Override
+                          Print
                         </Button>
-                      )}
-                    </div>
-                  </td>
-                </tr>
-              ))}
+                        {isAdmin && (
+                          <Button
+                            size="xs"
+                            variant="danger"
+                            onClick={() => {
+                              setOverrideSc(sc);
+                              setOverrideTargetStage('Draft');
+                            }}
+                          >
+                            Override
+                          </Button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
             </Table>
           )}
         </Card>
@@ -1373,6 +1771,7 @@ export const PerformModule: React.FC<{
         onClose={() => setPrintScorecard(null)}
         scorecard={printScorecard}
         kpiMasters={kpiMasters}
+        viewerRole={printViewerRole}
       />
 
       {/* MODAL: Target Setting */}
@@ -1570,177 +1969,326 @@ export const PerformModule: React.FC<{
         size="2xl"
         title={
           reviewingScorecard
-            ? `Appraisal Review & Calibration — ${reviewingScorecard.employeeName} (${reviewingScorecard.status})`
+            ? `${
+                reviewMode === 'ceo' ? 'CEO Final Evaluation' : 'Manager Review'
+              } — ${reviewingScorecard.employeeName} (${getLifecycleLabel(
+                reviewingScorecard.status
+              )})`
             : 'Review Scorecard'
         }
-        subtitle="Calibrate individual KPI scores, review employee justifications, and record 1:1 / executive notes."
+        subtitle={`Review employee achieved targets, self-scores (out of ${MAX_SCORE}), and justifications. Manager and CEO scores remain strictly hidden from the employee until the CEO clicks "Release Final Score".`}
       >
-        {reviewingScorecard && (
-          <div className="space-y-4">
-            <Table
-              headers={[
-                'KPI Title & Employee Justification',
-                'Target / Actual',
-                'Weight',
-                'Self Score',
-                'Manager Score (0–100)',
-                ...(isCEO || isAdmin ? ['CEO Score (0–100)'] : []),
-              ]}
-            >
-              {reviewingScorecard.items.map((item) => {
-                const masterKpi = kpiMasters.find((k) => k.id === item.kpiId);
-                const effTitle = item.title || masterKpi?.title;
-                const effDesc = item.description || masterKpi?.description;
-                const effShowTarget =
-                  item.showTarget !== undefined
-                    ? item.showTarget
-                    : masterKpi?.showTarget !== false;
-                const effTargetType = resolveTargetValueType(
-                  item.targetType ? item : masterKpi || item
-                );
-                const formattedTarget = formatTargetDisplay(
-                  item.target,
-                  effTargetType,
-                  item.unit,
-                  effShowTarget
-                );
+        {reviewingScorecard && (() => {
+          const selfWeighted = calculateRoleWeightedScore(
+            reviewingScorecard.items,
+            'self',
+            reviewingScorecard.status
+          );
+          const mgrWeighted = calculateRoleWeightedScore(
+            reviewingScorecard.items,
+            'manager',
+            reviewingScorecard.status
+          );
+          const ceoWeighted = calculateRoleWeightedScore(
+            reviewingScorecard.items,
+            'ceo',
+            reviewingScorecard.status
+          );
+          const showCeoCols = isCEO || isAdmin;
+          return (
+            <div className="space-y-4">
+              {/* Separate Weighted Score Summary Pills */}
+              <div className="flex flex-wrap items-center gap-2.5 p-3 bg-neutral-50 border border-neutral-200 rounded-lg text-xs">
+                <Badge variant="neutral" className="font-mono">
+                  Employee Self: {formatScoreOutOf5(selfWeighted, 2)}
+                </Badge>
+                <Badge variant="info" className="font-mono">
+                  Manager Review: {formatScoreOutOf5(mgrWeighted, 2)} (Hidden from Employee)
+                </Badge>
+                {showCeoCols && (
+                  <Badge variant="success" className="font-mono">
+                    CEO Final: {formatScoreOutOf5(ceoWeighted, 2)}{' '}
+                    {reviewingScorecard.status === 'Final Evaluation Released'
+                      ? '(Released)'
+                      : '(Hidden until Released)'}
+                  </Badge>
+                )}
+              </div>
 
-                return (
-                  <tr key={item.kpiId}>
-                    <td className="px-3 py-2.5 max-w-xs">
-                      <div className="text-xs font-bold text-neutral-900">
-                        {effTitle}
-                      </div>
-                      <div className="text-[10px] text-neutral-500 mt-0.5">
-                        {effDesc}
-                      </div>
-                      <div className="text-[11px] text-neutral-600 italic mt-0.5">
-                        "{item.selfJustification || 'No justification provided'}"
-                      </div>
-                    </td>
-                    <td className="px-3 py-2.5 text-xs font-mono">
-                      {formattedTarget
-                        ? `${item.actual} / ${formattedTarget}`
-                        : `${item.actual}`}
-                    </td>
-                  <td className="px-3 py-2.5 text-xs font-mono">
-                    {item.weightage}%
-                  </td>
-                  <td className="px-3 py-2.5 text-xs font-mono font-bold">
-                    {item.selfScore.toFixed(0)}
-                  </td>
-                  <td className="px-3 py-2.5">
-                    <input
-                      type="number"
-                      min={0}
-                      max={100}
-                      value={
-                        item.managerScore > 0
-                          ? item.managerScore
-                          : item.selfScore
-                      }
-                      onChange={(e) =>
-                        handleUpdateScorecardItem(
-                          reviewingScorecard,
-                          item.kpiId,
-                          { managerScore: Number(e.target.value) }
-                        )
-                      }
-                      className="w-20 px-2 py-1 text-xs font-mono border border-neutral-300 rounded-lg"
-                    />
-                  </td>
-                  {(isCEO || isAdmin) && (
-                    <td className="px-3 py-2.5">
-                      <input
-                        type="number"
-                        min={0}
-                        max={100}
-                        value={
-                          item.ceoScore > 0
-                            ? item.ceoScore
-                            : item.managerScore > 0
-                            ? item.managerScore
-                            : item.selfScore
-                        }
-                        onChange={(e) =>
-                          handleUpdateScorecardItem(
-                            reviewingScorecard,
-                            item.kpiId,
-                            { ceoScore: Number(e.target.value) }
-                          )
-                        }
-                        className="w-20 px-2 py-1 text-xs font-mono border border-neutral-300 rounded-lg"
-                      />
-                    </td>
-                  )}
-                </tr>
+              <Table
+                headers={[
+                  'KPI Title & Employee Justification',
+                  'Target / Achieved',
+                  'Weight',
+                  `Self (/${MAX_SCORE})`,
+                  `Manager Score (0–${MAX_SCORE})`,
+                  ...(showCeoCols ? [`CEO Final Score (0–${MAX_SCORE})`] : []),
+                  'Chat',
+                ]}
+              >
+                {reviewingScorecard.items.map((item) => {
+                  const masterKpi = kpiMasters.find((k) => k.id === item.kpiId);
+                  const effTitle = item.title || masterKpi?.title;
+                  const effDesc = item.description || masterKpi?.description;
+                  const effShowTarget =
+                    item.showTarget !== undefined
+                      ? item.showTarget
+                      : masterKpi?.showTarget !== false;
+                  const effTargetType = resolveTargetValueType(
+                    item.targetType ? item : masterKpi || item
+                  );
+                  const formattedTarget = formatTargetDisplay(
+                    item.target,
+                    effTargetType,
+                    item.unit,
+                    effShowTarget
+                  );
+                  const cleanSelf = getCleanSelfScore(
+                    item,
+                    reviewingScorecard.status
+                  );
+                  const cleanMgr = getCleanManagerScore(item);
+                  const cleanCeo = getCleanCeoScore(item);
+                  const kpiChatCount = comments.filter(
+                    (c) =>
+                      c.scorecardId === reviewingScorecard.id &&
+                      c.kpiId === item.kpiId
+                  ).length;
+
+                  return (
+                    <tr key={item.kpiId}>
+                      <td className="px-3 py-2.5 max-w-xs">
+                        <div className="text-xs font-bold text-neutral-900">
+                          {effTitle}
+                        </div>
+                        <div className="text-[10px] text-neutral-500 mt-0.5">
+                          {effDesc}
+                        </div>
+                        <div className="text-[11px] text-neutral-600 italic mt-0.5">
+                          "{item.selfJustification || 'No justification provided'}"
+                        </div>
+                      </td>
+                      <td className="px-3 py-2.5 text-xs font-mono">
+                        {formattedTarget
+                          ? `${
+                              item.actual !== undefined &&
+                              item.actual !== null &&
+                              String(item.actual).trim() !== ''
+                                ? item.actual
+                                : '—'
+                            } / ${formattedTarget}`
+                          : item.actual !== undefined &&
+                            item.actual !== null &&
+                            String(item.actual).trim() !== ''
+                          ? `${item.actual}`
+                          : '—'}
+                      </td>
+                      <td className="px-3 py-2.5 text-xs font-mono">
+                        {item.weightage}%
+                      </td>
+                      <td className="px-3 py-2.5 text-xs font-mono font-bold">
+                        {formatScoreOutOf5(cleanSelf, 1)}
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <input
+                          type="number"
+                          min={0}
+                          max={MAX_SCORE}
+                          step="0.1"
+                          placeholder={`0–${MAX_SCORE}`}
+                          value={cleanMgr !== null ? cleanMgr : ''}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            const val =
+                              raw === ''
+                                ? null
+                                : Math.max(
+                                    0,
+                                    Math.min(MAX_SCORE, Number(raw))
+                                  );
+                            handleUpdateScorecardItem(
+                              reviewingScorecard,
+                              item.kpiId,
+                              { managerScore: val }
+                            );
+                          }}
+                          className="w-20 px-2 py-1 text-xs font-mono border border-neutral-300 rounded-lg"
+                        />
+                      </td>
+                      {showCeoCols && (
+                        <td className="px-3 py-2.5">
+                          <input
+                            type="number"
+                            min={0}
+                            max={MAX_SCORE}
+                            step="0.1"
+                            placeholder={`0–${MAX_SCORE}`}
+                            value={cleanCeo !== null ? cleanCeo : ''}
+                            onChange={(e) => {
+                              const raw = e.target.value;
+                              const val =
+                                raw === ''
+                                  ? null
+                                  : Math.max(
+                                      0,
+                                      Math.min(MAX_SCORE, Number(raw))
+                                    );
+                              handleUpdateScorecardItem(
+                                reviewingScorecard,
+                                item.kpiId,
+                                { ceoScore: val }
+                              );
+                            }}
+                            className="w-20 px-2 py-1 text-xs font-mono border border-emerald-300 rounded-lg"
+                          />
+                        </td>
+                      )}
+                      <td className="px-3 py-2.5">
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          icon={<MessageSquare className="w-3 h-3" />}
+                          onClick={() =>
+                            setActiveChatKpi({
+                              scorecardId: reviewingScorecard.id,
+                              kpiId: item.kpiId,
+                              title: `${reviewingScorecard.quarter} • ${effTitle}`,
+                            })
+                          }
+                        >
+                          {kpiChatCount > 0 ? kpiChatCount : 'Chat'}
+                        </Button>
+                      </td>
+                    </tr>
                   );
                 })}
-            </Table>
+              </Table>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-bold text-neutral-700 mb-1">
-                  Manager 1:1 Discussion & Coaching Notes
-                </label>
-                <textarea
-                  rows={2}
-                  value={manager1on1Notes}
-                  onChange={(e) => setManager1on1Notes(e.target.value)}
-                  placeholder="Enter 1:1 discussion summary..."
-                  className="w-full px-3 py-2 text-xs border border-neutral-300 rounded-lg"
-                />
-              </div>
-              {(isCEO || isAdmin) && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-bold text-neutral-700 mb-1">
-                    CEO Executive Calibration Notes
+                    Manager 1:1 Discussion & Review Notes (Hidden from Employee)
                   </label>
                   <textarea
                     rows={2}
-                    value={ceoCalibrationNotes}
-                    onChange={(e) => setCeoCalibrationNotes(e.target.value)}
-                    placeholder="Enter executive calibration rationale..."
+                    value={manager1on1Notes}
+                    onChange={(e) => setManager1on1Notes(e.target.value)}
+                    placeholder="Enter 1:1 discussion summary..."
                     className="w-full px-3 py-2 text-xs border border-neutral-300 rounded-lg"
                   />
                 </div>
-              )}
-            </div>
+                {showCeoCols && (
+                  <div>
+                    <label className="block text-xs font-bold text-neutral-700 mb-1">
+                      CEO Final Evaluation Notes
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={ceoCalibrationNotes}
+                      onChange={(e) => setCeoCalibrationNotes(e.target.value)}
+                      placeholder="Enter CEO final evaluation rationale..."
+                      className="w-full px-3 py-2 text-xs border border-neutral-300 rounded-lg"
+                    />
+                  </div>
+                )}
+              </div>
 
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-neutral-200">
+                <Button
+                  variant="outline"
+                  onClick={() => setReviewingScorecard(null)}
+                >
+                  Close
+                </Button>
+                <Button
+                  variant="outline"
+                  icon={<Save className="w-3.5 h-3.5" />}
+                  onClick={() => handleSaveManagerDraft(reviewingScorecard)}
+                >
+                  Save Manager Draft
+                </Button>
+                <Button
+                  variant="secondary"
+                  icon={<Send className="w-3.5 h-3.5" />}
+                  onClick={() =>
+                    handleCompleteManagerReview(reviewingScorecard)
+                  }
+                >
+                  Submit to CEO
+                </Button>
+                {showCeoCols && (
+                  <>
+                    <Button
+                      variant="primary"
+                      onClick={() =>
+                        handleCompleteCeoCalibration(reviewingScorecard)
+                      }
+                    >
+                      Save CEO Final Evaluation
+                    </Button>
+                    {reviewingScorecard.status !==
+                      'Final Evaluation Released' && (
+                      <Button
+                        variant="success"
+                        icon={<CheckCircle2 className="w-3.5 h-3.5" />}
+                        onClick={() => handleFinalRelease(reviewingScorecard)}
+                      >
+                        Release Final Score
+                      </Button>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
+          );
+        })()}
+      </Modal>
+
+      {/* MODAL: Quarter Switch Draft Confirmation Prompt */}
+      <Modal
+        isOpen={Boolean(pendingSwitchQuarter)}
+        onClose={() => setPendingSwitchQuarter(null)}
+        size="md"
+        title={`Save ${selectedQuarter} Evaluation as Draft?`}
+        subtitle={`You have unsaved changes in your ${fiscalYear} ${selectedQuarter} self-evaluation.`}
+      >
+        {pendingSwitchQuarter && myScorecard && (
+          <div className="space-y-4">
+            <p className="text-xs text-neutral-700 leading-relaxed">
+              Would you like to save your current <strong>{selectedQuarter}</strong>{' '}
+              self-evaluation as a draft before switching to{' '}
+              <strong>{pendingSwitchQuarter}</strong>? Saved drafts are retained and
+              can be resumed anytime.
+            </p>
             <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-neutral-200">
               <Button
                 variant="outline"
-                onClick={() => setReviewingScorecard(null)}
+                size="sm"
+                onClick={() => setPendingSwitchQuarter(null)}
               >
-                Close
+                Cancel
               </Button>
               <Button
-                variant="secondary"
-                onClick={() => handleCompleteManagerReview(reviewingScorecard)}
+                variant="danger"
+                size="sm"
+                onClick={() => applyQuarterSwitch(pendingSwitchQuarter)}
               >
-                Submit Manager Review (Stage 3)
+                Discard & Switch to {pendingSwitchQuarter}
               </Button>
-              {(isCEO || isAdmin) && (
-                <>
-                  <Button
-                    variant="primary"
-                    onClick={() =>
-                      handleCompleteCeoCalibration(reviewingScorecard)
-                    }
-                  >
-                    Complete CEO Calibration (Stage 4)
-                  </Button>
-                  <Button
-                    variant="success"
-                    onClick={() => {
-                      handleFinalRelease(reviewingScorecard);
-                      setReviewingScorecard(null);
-                    }}
-                  >
-                    Release Final Evaluation (Stage 5)
-                  </Button>
-                </>
-              )}
+              <Button
+                variant="primary"
+                size="sm"
+                icon={<Save className="w-3.5 h-3.5" />}
+                disabled={savingDraft}
+                onClick={async () => {
+                  const saved = await handleSaveSelfDraft(myScorecard);
+                  if (saved) {
+                    applyQuarterSwitch(pendingSwitchQuarter);
+                  }
+                }}
+              >
+                Save Draft & Switch to {pendingSwitchQuarter}
+              </Button>
             </div>
           </div>
         )}

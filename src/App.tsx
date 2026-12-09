@@ -194,6 +194,7 @@ export const App: React.FC = () => {
                 currentEmployee={currentEmployee}
                 fiscalYear={fiscalYear}
                 quarter={quarter}
+                onQuarterChange={(q) => setQuarter(q)}
               />
             )}
 
