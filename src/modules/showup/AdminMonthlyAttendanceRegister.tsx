@@ -9,6 +9,7 @@ import {
   Eye,
   Table as TableIcon,
   CalendarDays,
+  FileText,
 } from 'lucide-react';
 import {
   Card,
@@ -26,6 +27,10 @@ import {
   getRecordNetDurationMs,
 } from './policyEngine';
 import { AttendanceCalendar } from './AttendanceCalendar';
+import {
+  exportAllEmployeesAttendancePdf,
+  exportSingleEmployeeAttendancePdf,
+} from './attendancePdfExporter';
 import type {
   Employee,
   ShowupAttendanceRecord,
@@ -413,6 +418,56 @@ export const AdminMonthlyAttendanceRegister: React.FC<
     );
   };
 
+  const handleExportAllEmployeesPdf = () => {
+    const targetEmps = employeeMonthlyRows.map((r) => r.employee);
+    if (targetEmps.length === 0) {
+      showToast('warning', 'No Employees', 'No employee rows to export to PDF.');
+      return;
+    }
+    try {
+      const { employeeCount, recordCount } = exportAllEmployeesAttendancePdf({
+        employees: targetEmps,
+        attendanceRecords,
+        monthKey: selectedMonth,
+        monthLabel: formattedMonthLabel,
+      });
+      showToast(
+        'success',
+        'All Employees Attendance PDF Downloaded',
+        `Exported ${employeeCount} employee(s) (${recordCount} attendance day(s)) with timestamps & locations for ${formattedMonthLabel}.`
+      );
+    } catch (err: any) {
+      showToast(
+        'error',
+        'PDF Export Failed',
+        err?.message || 'Could not generate attendance PDF.'
+      );
+    }
+  };
+
+  const handleExportSingleEmployeePdf = (emp: Employee | null) => {
+    if (!emp) return;
+    try {
+      const count = exportSingleEmployeeAttendancePdf({
+        employee: emp,
+        attendanceRecords,
+        monthKey: selectedMonth,
+        monthLabel: formattedMonthLabel,
+      });
+      showToast(
+        'success',
+        'Employee Attendance PDF Downloaded',
+        `Exported ${emp.name} (${emp.ecode}) — ${count} day(s) with timestamps & locations for ${formattedMonthLabel}.`
+      );
+    } catch (err: any) {
+      showToast(
+        'error',
+        'PDF Export Failed',
+        err?.message || 'Could not generate employee attendance PDF.'
+      );
+    }
+  };
+
   // Get records for a specific selected employee (for single-employee full history & calendar view)
   const getEmployeeAllRecords = (emp: Employee | null): ShowupAttendanceRecord[] => {
     if (!emp) return [];
@@ -485,6 +540,15 @@ export const AdminMonthlyAttendanceRegister: React.FC<
               onClick={handleExportMonthlyCsv}
             >
               Export Month CSV
+            </Button>
+
+            <Button
+              variant="primary"
+              size="sm"
+              icon={<FileText className="w-3.5 h-3.5" />}
+              onClick={handleExportAllEmployeesPdf}
+            >
+              Export All Employees PDF
             </Button>
           </div>
         }
@@ -684,14 +748,24 @@ export const AdminMonthlyAttendanceRegister: React.FC<
                     })}
 
                     <td className="py-2 px-3 text-right whitespace-nowrap">
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        icon={<Eye className="w-3 h-3" />}
-                        onClick={() => setInspectModalEmp(row.employee)}
-                      >
-                        Calendar &amp; Logs
-                      </Button>
+                      <div className="inline-flex items-center gap-1.5">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          icon={<FileText className="w-3 h-3" />}
+                          onClick={() => handleExportSingleEmployeePdf(row.employee)}
+                        >
+                          PDF
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          icon={<Eye className="w-3 h-3" />}
+                          onClick={() => setInspectModalEmp(row.employee)}
+                        >
+                          Calendar &amp; Logs
+                        </Button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -725,11 +799,21 @@ export const AdminMonthlyAttendanceRegister: React.FC<
               </div>
 
               {currentlySelectedEmp && (
-                <div className="flex items-center gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
                   <Badge variant="info">{currentlySelectedEmp.department}</Badge>
                   <Badge variant="neutral">
                     {selectedEmpAllRecords.length} Total Historical Attendance Day(s)
                   </Badge>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    icon={<FileText className="w-3.5 h-3.5" />}
+                    onClick={() =>
+                      handleExportSingleEmployeePdf(currentlySelectedEmp)
+                    }
+                  >
+                    Download {formattedMonthLabel} PDF
+                  </Button>
                 </div>
               )}
             </div>
@@ -853,6 +937,17 @@ export const AdminMonthlyAttendanceRegister: React.FC<
             const empAllRecs = getEmployeeAllRecords(inspectModalEmp);
             return (
               <div className="space-y-5">
+                <div className="flex justify-end">
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    icon={<FileText className="w-3.5 h-3.5" />}
+                    onClick={() => handleExportSingleEmployeePdf(inspectModalEmp)}
+                  >
+                    Download {formattedMonthLabel} Attendance PDF (Timestamps &amp; Locations)
+                  </Button>
+                </div>
+
                 <AttendanceCalendar
                   records={empAllRecs}
                   holidays={holidays}

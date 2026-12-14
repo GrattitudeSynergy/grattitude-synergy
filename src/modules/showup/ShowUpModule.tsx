@@ -1084,7 +1084,10 @@ export const ShowUpModule: React.FC<{
             policy={policy}
             leaveBalance={myLeaveBalance}
           />
-          <DailyAttendanceDetailsTable records={myAttendance} />
+          <DailyAttendanceDetailsTable
+            records={myAttendance}
+            employee={currentEmployee}
+          />
           <AttendanceCalendar records={myAttendance} holidays={holidays} />
         </div>
       )}

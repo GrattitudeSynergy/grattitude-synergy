@@ -1,16 +1,18 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Clock, MapPin, CalendarDays } from 'lucide-react';
-import { Card, Badge, Table, EmptyState } from '../../core/components/DesignSystem';
+import { Clock, MapPin, CalendarDays, FileText } from 'lucide-react';
+import { Card, Badge, Table, EmptyState, Button } from '../../core/components/DesignSystem';
 import {
   extractAttendanceSessions,
   formatDurationMsToHHMM,
   getRecordNetDurationMs,
 } from './policyEngine';
 import { normalizeLocationStatus } from './locationEngine';
-import type { ShowupAttendanceRecord, NormalizedLocationStatus } from '../../core/types';
+import { exportSingleEmployeeAttendancePdf } from './attendancePdfExporter';
+import type { Employee, ShowupAttendanceRecord, NormalizedLocationStatus } from '../../core/types';
 
 interface DailyAttendanceDetailsTableProps {
   records: ShowupAttendanceRecord[];
+  employee?: Employee;
 }
 
 function formatClockTime(iso?: string): string {
@@ -35,7 +37,7 @@ function getLocationBadgeVariant(
 
 export const DailyAttendanceDetailsTable: React.FC<
   DailyAttendanceDetailsTableProps
-> = ({ records }) => {
+> = ({ records, employee }) => {
   const [selectedMonth, setSelectedMonth] = useState<string>(() =>
     new Date().toISOString().slice(0, 7)
   );
@@ -171,7 +173,7 @@ export const DailyAttendanceDetailsTable: React.FC<
       }
       subtitle="Every check-in and check-out session recorded separately with location and exact HH:MM work duration."
       action={
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <CalendarDays className="w-3.5 h-3.5 text-neutral-500" />
           <select
             value={selectedMonth}
@@ -185,6 +187,24 @@ export const DailyAttendanceDetailsTable: React.FC<
               </option>
             ))}
           </select>
+          {employee && (
+            <Button
+              size="sm"
+              variant="outline"
+              icon={<FileText className="w-3.5 h-3.5" />}
+              onClick={() =>
+                exportSingleEmployeeAttendancePdf({
+                  employee,
+                  attendanceRecords: records,
+                  monthKey: selectedMonth,
+                  monthLabel:
+                    selectedMonth === 'ALL' ? 'All Recorded Months' : selectedMonth,
+                })
+              }
+            >
+              Download PDF
+            </Button>
+          )}
         </div>
       }
     >
