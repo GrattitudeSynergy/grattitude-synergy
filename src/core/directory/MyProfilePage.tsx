@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   User,
   Briefcase,
@@ -9,6 +9,13 @@ import {
   Lock,
   ShieldCheck,
   CheckCircle2,
+  Circle,
+  Upload,
+  Eye,
+  Download,
+  Trash2,
+  ArrowRight,
+  ClipboardCheck,
 } from 'lucide-react';
 import {
   Card,
@@ -16,32 +23,68 @@ import {
   Badge,
   Tabs,
   Table,
+  Modal,
   EmptyState,
   useToast,
 } from '../components/DesignSystem';
 import { FirestoreEngine } from '../firebase/firebaseConfig';
 import { PermissionsService } from '../services/permissionsService';
 import { AuditService } from '../services/auditService';
+import { SEED_DEFAULT_FORM_FIELDS } from '../seedData';
 import type {
   Employee,
   CompensationLockConfig,
   ShowupDocument,
+  DocumentCategory,
+  DynamicFormField,
 } from '../types';
+
+type ProfileTabId =
+  | 'personal'
+  | 'employment'
+  | 'bank-statutory'
+  | 'documents'
+  | 'emergency';
+
+const ALLOWED_DOC_EXTENSIONS = [
+  'pdf',
+  'png',
+  'jpg',
+  'jpeg',
+  'doc',
+  'docx',
+  'xls',
+  'xlsx',
+  'csv',
+];
+const MAX_DOC_SIZE_BYTES = 5 * 1024 * 1024; // 5 MB
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Failed to read file contents.'));
+    reader.readAsDataURL(file);
+  });
+}
 
 export const MyProfilePage: React.FC<{
   currentEmployee: Employee;
 }> = ({ currentEmployee }) => {
   const { showToast } = useToast();
-  const [activeTab, setActiveTab] = useState<
-    'personal' | 'employment' | 'bank-statutory' | 'documents' | 'emergency'
-  >('personal');
+  const [activeTab, setActiveTab] = useState<ProfileTabId>('personal');
 
   const [allEmployees, setAllEmployees] = useState<Employee[]>([]);
   const [selectedEmpId, setSelectedEmpId] = useState<string>(currentEmployee.id);
   const [lockConfig, setLockConfig] = useState<CompensationLockConfig | null>(null);
   const [documents, setDocuments] = useState<ShowupDocument[]>([]);
+  const [schemaDepartments, setSchemaDepartments] = useState<string[]>(() => {
+    const deptField = SEED_DEFAULT_FORM_FIELDS.find((f) => f.key === 'department');
+    return deptField?.options || [];
+  });
 
   // Form states for selected employee
+  const [department, setDepartment] = useState('');
   const [phone, setPhone] = useState('');
   const [dateOfBirth, setDateOfBirth] = useState('');
   const [address, setAddress] = useState('');
@@ -57,10 +100,30 @@ export const MyProfilePage: React.FC<{
   const [uanNumber, setUanNumber] = useState('');
   const [passportNumber, setPassportNumber] = useState('');
 
+  const [isFormDirty, setIsFormDirty] = useState(false);
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [highlightedFieldId, setHighlightedFieldId] = useState<string | null>(null);
+  const hydratedRef = useRef<string>('');
+
+  // Document Upload Modal state
+  const [uploadModalOpen, setUploadModalOpen] = useState(false);
+  const [docTitle, setDocTitle] = useState('');
+  const [docCategory, setDocCategory] = useState<DocumentCategory>(
+    'Education Certificates'
+  );
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [docFileError, setDocFileError] = useState('');
+  const [uploadingDoc, setUploadingDoc] = useState(false);
+  const [previewDoc, setPreviewDoc] = useState<ShowupDocument | null>(null);
+  const [deletingDocId, setDeletingDocId] = useState<string | null>(null);
+
   useEffect(() => {
-    const unsubEmp = FirestoreEngine.subscribeCollection<Employee>('employees', (items) => {
-      setAllEmployees(items);
-    });
+    const unsubEmp = FirestoreEngine.subscribeCollection<Employee>(
+      'employees',
+      (items) => {
+        setAllEmployees(items);
+      }
+    );
     const unsubLock = FirestoreEngine.subscribeCollection<CompensationLockConfig>(
       'showup_compensation_lock',
       (items) => {
@@ -74,52 +137,198 @@ export const MyProfilePage: React.FC<{
         setDocuments(items);
       }
     );
+    const unsubSettings = FirestoreEngine.subscribeCollection<any>(
+      'app_settings',
+      (items) => {
+        const schemaDoc = items.find((i) => i.id === 'employee_form_schema');
+        if (schemaDoc && Array.isArray(schemaDoc.fields)) {
+          const deptField = (schemaDoc.fields as DynamicFormField[]).find(
+            (f) => f.key === 'department'
+          );
+          if (deptField?.options && deptField.options.length > 0) {
+            setSchemaDepartments(deptField.options);
+          }
+        }
+      }
+    );
     return () => {
       unsubEmp();
       unsubLock();
       unsubDocs();
+      unsubSettings();
     };
   }, []);
 
   const targetEmployee =
     allEmployees.find((e) => e.id === selectedEmpId) || currentEmployee;
 
-  useEffect(() => {
-    setPhone(targetEmployee.personal?.phone || '');
-    setDateOfBirth(targetEmployee.personal?.dateOfBirth || '');
-    setAddress(targetEmployee.personal?.address || '');
-    setEmergencyName(targetEmployee.personal?.emergencyContactName || '');
-    setEmergencyPhone(targetEmployee.personal?.emergencyContactPhone || '');
-    setWorkLocation(targetEmployee.employment?.workLocation || '');
-    setAccountNumber(targetEmployee.bank?.accountNumber || '');
-    setBankName(targetEmployee.bank?.bankName || '');
-    setIfscCode(targetEmployee.bank?.ifscCode || '');
-    setBranchName(targetEmployee.bank?.branchName || '');
-    setPanNumber(targetEmployee.legalIdentity?.panNumber || '');
-    setAadhaarNumber(targetEmployee.legalIdentity?.aadhaarNumber || '');
-    setUanNumber(targetEmployee.legalIdentity?.uanNumber || '');
-    setPassportNumber(targetEmployee.legalIdentity?.passportNumber || '');
-  }, [targetEmployee]);
+  // Canonical deduplicated list of existing departments (form schema + existing employee records)
+  const availableDepartments = useMemo(() => {
+    const set = new Set<string>();
+    schemaDepartments.forEach((d) => {
+      if (d?.trim()) set.add(d.trim());
+    });
+    allEmployees.forEach((e) => {
+      if (e.department?.trim()) set.add(e.department.trim());
+    });
+    if (targetEmployee.department?.trim()) {
+      set.add(targetEmployee.department.trim());
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [schemaDepartments, allEmployees, targetEmployee.department]);
 
-  // Calculate Profile Completeness Percentage (12 key attributes)
-  const completenessChecks = [
-    Boolean(targetEmployee.name),
-    Boolean(targetEmployee.email),
-    Boolean(targetEmployee.designation),
-    Boolean(phone.trim()),
-    Boolean(address.trim()),
-    Boolean(emergencyName.trim()),
-    Boolean(emergencyPhone.trim()),
-    Boolean(workLocation.trim()),
-    Boolean(accountNumber.trim()),
-    Boolean(ifscCode.trim()),
-    Boolean(panNumber.trim()),
-    Boolean(aadhaarNumber.trim()),
-  ];
-  const completedCount = completenessChecks.filter(Boolean).length;
-  const completenessPct = Math.round(
-    (completedCount / completenessChecks.length) * 100
+  // Hydrate form fields ONLY when switching employees or when a newer DB snapshot arrives while NOT mid-edit.
+  // This prevents background Supabase Realtime syncs from wiping out in-progress user edits!
+  const hydrateFromEmployee = (emp: Employee) => {
+    setDepartment(emp.department || '');
+    setPhone(emp.personal?.phone || '');
+    setDateOfBirth(emp.personal?.dateOfBirth || '');
+    setAddress(emp.personal?.address || '');
+    setEmergencyName(emp.personal?.emergencyContactName || '');
+    setEmergencyPhone(emp.personal?.emergencyContactPhone || '');
+    setWorkLocation(emp.employment?.workLocation || '');
+    setAccountNumber(emp.bank?.accountNumber || '');
+    setBankName(emp.bank?.bankName || '');
+    setIfscCode(emp.bank?.ifscCode || '');
+    setBranchName(emp.bank?.branchName || '');
+    setPanNumber(emp.legalIdentity?.panNumber || '');
+    setAadhaarNumber(emp.legalIdentity?.aadhaarNumber || '');
+    setUanNumber(emp.legalIdentity?.uanNumber || '');
+    setPassportNumber(emp.legalIdentity?.passportNumber || '');
+  };
+
+  useEffect(() => {
+    const nextKey = `${targetEmployee.id}|${targetEmployee.updatedAt || ''}`;
+    const switchedEmployee =
+      hydratedRef.current.split('|')[0] !== targetEmployee.id;
+
+    if (switchedEmployee) {
+      hydrateFromEmployee(targetEmployee);
+      setIsFormDirty(false);
+      hydratedRef.current = nextKey;
+    } else if (!isFormDirty && hydratedRef.current !== nextKey) {
+      hydrateFromEmployee(targetEmployee);
+      hydratedRef.current = nextKey;
+    }
+  }, [targetEmployee, isFormDirty]);
+
+  // Exact 12 existing required profile attributes — evaluated STRICTLY against the SAVED database record
+  // so items are only marked complete after being validated and saved to Supabase.
+  const profileChecklistItems = useMemo(
+    () => [
+      {
+        id: 'name',
+        label: 'Full Legal Name',
+        sectionLabel: 'Personal Information',
+        tab: 'personal' as ProfileTabId,
+        fieldId: 'profile-field-name',
+        completed: Boolean(targetEmployee.name?.trim()),
+      },
+      {
+        id: 'email',
+        label: 'Official Corporate Email',
+        sectionLabel: 'Personal Information',
+        tab: 'personal' as ProfileTabId,
+        fieldId: 'profile-field-email',
+        completed: Boolean(targetEmployee.email?.trim()),
+      },
+      {
+        id: 'designation',
+        label: 'Designation',
+        sectionLabel: 'Employment Details',
+        tab: 'employment' as ProfileTabId,
+        fieldId: 'profile-field-designation',
+        completed: Boolean(targetEmployee.designation?.trim()),
+      },
+      {
+        id: 'phone',
+        label: 'Primary Mobile Number',
+        sectionLabel: 'Personal Information',
+        tab: 'personal' as ProfileTabId,
+        fieldId: 'profile-field-phone',
+        completed: Boolean(targetEmployee.personal?.phone?.trim()),
+      },
+      {
+        id: 'address',
+        label: 'Residential Address',
+        sectionLabel: 'Personal Information',
+        tab: 'personal' as ProfileTabId,
+        fieldId: 'profile-field-address',
+        completed: Boolean(targetEmployee.personal?.address?.trim()),
+      },
+      {
+        id: 'emergencyName',
+        label: 'Emergency Contact Name',
+        sectionLabel: 'Emergency Contacts',
+        tab: 'emergency' as ProfileTabId,
+        fieldId: 'profile-field-emergency-name',
+        completed: Boolean(targetEmployee.personal?.emergencyContactName?.trim()),
+      },
+      {
+        id: 'emergencyPhone',
+        label: 'Emergency Contact Phone',
+        sectionLabel: 'Emergency Contacts',
+        tab: 'emergency' as ProfileTabId,
+        fieldId: 'profile-field-emergency-phone',
+        completed: Boolean(targetEmployee.personal?.emergencyContactPhone?.trim()),
+      },
+      {
+        id: 'workLocation',
+        label: 'Primary Work Location',
+        sectionLabel: 'Employment Details',
+        tab: 'employment' as ProfileTabId,
+        fieldId: 'profile-field-work-location',
+        completed: Boolean(targetEmployee.employment?.workLocation?.trim()),
+      },
+      {
+        id: 'accountNumber',
+        label: 'Bank Account Number',
+        sectionLabel: 'Bank & Statutory',
+        tab: 'bank-statutory' as ProfileTabId,
+        fieldId: 'profile-field-account-number',
+        completed: Boolean(targetEmployee.bank?.accountNumber?.trim()),
+      },
+      {
+        id: 'ifscCode',
+        label: 'IFSC Code',
+        sectionLabel: 'Bank & Statutory',
+        tab: 'bank-statutory' as ProfileTabId,
+        fieldId: 'profile-field-ifsc',
+        completed: Boolean(targetEmployee.bank?.ifscCode?.trim()),
+      },
+      {
+        id: 'panNumber',
+        label: 'PAN Number',
+        sectionLabel: 'Bank & Statutory',
+        tab: 'bank-statutory' as ProfileTabId,
+        fieldId: 'profile-field-pan',
+        completed: Boolean(targetEmployee.legalIdentity?.panNumber?.trim()),
+      },
+      {
+        id: 'aadhaarNumber',
+        label: 'Aadhaar Number',
+        sectionLabel: 'Bank & Statutory',
+        tab: 'bank-statutory' as ProfileTabId,
+        fieldId: 'profile-field-aadhaar',
+        completed: Boolean(targetEmployee.legalIdentity?.aadhaarNumber?.trim()),
+      },
+    ],
+    [targetEmployee]
   );
+
+  const completedCount = profileChecklistItems.filter((i) => i.completed).length;
+  const totalChecklistCount = profileChecklistItems.length; // 12
+  const completenessPct = Math.round((completedCount / totalChecklistCount) * 100);
+  const isProfileFullyComplete = completedCount === totalChecklistCount;
+
+  const isAdmin = PermissionsService.isAdmin(currentEmployee);
+  const currentNormId = PermissionsService.normalizeEmpId(currentEmployee.id);
+  const targetNormId = PermissionsService.normalizeEmpId(targetEmployee.id);
+  const targetNormEcode = PermissionsService.normalizeEmpId(targetEmployee.ecode);
+  const isViewingOwnProfile =
+    currentEmployee.id === targetEmployee.id ||
+    (currentNormId !== '' &&
+      (currentNormId === targetNormId || currentNormId === targetNormEcode));
 
   const canViewStatutory = PermissionsService.canViewBankAndStatutory(
     currentEmployee,
@@ -132,62 +341,143 @@ export const MyProfilePage: React.FC<{
       lockConfig
     );
   const canEditProfile =
-    currentEmployee.id === targetEmployee.id ||
-    currentEmployee.role === 'Admin' ||
+    isViewingOwnProfile ||
+    isAdmin ||
     Boolean(currentEmployee.isAccountsStaff);
+
+  const navigateToChecklistItem = (tab: ProfileTabId, fieldId: string) => {
+    setActiveTab(tab);
+    setHighlightedFieldId(fieldId);
+    setTimeout(() => {
+      const el = document.getElementById(fieldId);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        if ('focus' in el && typeof (el as HTMLInputElement).focus === 'function') {
+          (el as HTMLInputElement).focus();
+        }
+      }
+    }, 80);
+    setTimeout(() => {
+      setHighlightedFieldId((prev) => (prev === fieldId ? null : prev));
+    }, 2600);
+  };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canEditProfile) return;
+    if (!canEditProfile || savingProfile) return;
 
-    const updated: Employee = {
-      ...targetEmployee,
-      personal: {
-        phone: phone.trim(),
-        dateOfBirth: dateOfBirth.trim() || undefined,
-        address: address.trim(),
-        emergencyContactName: emergencyName.trim(),
-        emergencyContactPhone: emergencyPhone.trim(),
-      },
-      employment: {
-        ...targetEmployee.employment,
-        workLocation: workLocation.trim(),
-      },
-      bank: canViewStatutory
-        ? {
-            accountNumber: accountNumber.trim(),
-            bankName: bankName.trim(),
-            ifscCode: ifscCode.trim().toUpperCase(),
-            branchName: branchName.trim(),
-          }
-        : targetEmployee.bank,
-      legalIdentity: canViewStatutory
-        ? {
-            panNumber: panNumber.trim().toUpperCase(),
-            aadhaarNumber: aadhaarNumber.trim(),
-            uanNumber: uanNumber.trim(),
-            passportNumber: passportNumber.trim().toUpperCase(),
-          }
-        : targetEmployee.legalIdentity,
-    };
+    const cleanDept = department.trim() || targetEmployee.department;
+    if (!cleanDept) {
+      showToast('error', 'Department Required', 'Please select a valid department.');
+      return;
+    }
 
-    await FirestoreEngine.setDocument('employees', targetEmployee.id, updated);
-    await AuditService.log({
-      action: 'PROFILE_UPDATED',
-      actor: currentEmployee,
-      targetId: targetEmployee.id,
-      targetType: 'Employee',
-      details: `Updated profile details for ${targetEmployee.name} (${targetEmployee.ecode}). Completeness: ${completenessPct}%.`,
-    });
-    showToast(
-      'success',
-      'Profile Saved',
-      `Profile records for ${targetEmployee.name} updated.`
-    );
+    // Light format validation for entered contact/statutory fields
+    const cleanPhone = phone.trim();
+    const cleanEmergPhone = emergencyPhone.trim();
+    if (cleanPhone && cleanPhone.replace(/\D/g, '').length < 7) {
+      showToast(
+        'error',
+        'Invalid Mobile Number',
+        'Please enter a valid Primary Mobile Number.'
+      );
+      return;
+    }
+    if (cleanEmergPhone && cleanEmergPhone.replace(/\D/g, '').length < 7) {
+      showToast(
+        'error',
+        'Invalid Emergency Contact Phone',
+        'Please enter a valid Emergency Contact Phone Number.'
+      );
+      return;
+    }
+
+    setSavingProfile(true);
+    try {
+      const nowIso = new Date().toISOString();
+      const updated: Employee = {
+        ...targetEmployee,
+        department: cleanDept,
+        personal: {
+          ...targetEmployee.personal,
+          phone: cleanPhone,
+          dateOfBirth: dateOfBirth.trim() || undefined,
+          address: address.trim(),
+          emergencyContactName: emergencyName.trim(),
+          emergencyContactPhone: cleanEmergPhone,
+        },
+        employment: {
+          ...targetEmployee.employment,
+          probationPeriodMonths:
+            targetEmployee.employment?.probationPeriodMonths ?? 3,
+          noticePeriodDays: targetEmployee.employment?.noticePeriodDays ?? 30,
+          workLocation: workLocation.trim(),
+        },
+        bank: canViewStatutory && !isLockedByCompensationPolicy
+          ? {
+              accountNumber: accountNumber.trim(),
+              bankName: bankName.trim(),
+              ifscCode: ifscCode.trim().toUpperCase(),
+              branchName: branchName.trim(),
+            }
+          : targetEmployee.bank,
+        legalIdentity: canViewStatutory && !isLockedByCompensationPolicy
+          ? {
+              panNumber: panNumber.trim().toUpperCase(),
+              aadhaarNumber: aadhaarNumber.trim(),
+              uanNumber: uanNumber.trim(),
+              passportNumber: passportNumber.trim().toUpperCase(),
+            }
+          : targetEmployee.legalIdentity,
+        updatedAt: nowIso,
+      };
+
+      await FirestoreEngine.setDocument('employees', targetEmployee.id, updated);
+      hydratedRef.current = `${updated.id}|${nowIso}`;
+      setIsFormDirty(false);
+
+      const savedChecks = [
+        Boolean(updated.name?.trim()),
+        Boolean(updated.email?.trim()),
+        Boolean(updated.designation?.trim()),
+        Boolean(updated.personal?.phone?.trim()),
+        Boolean(updated.personal?.address?.trim()),
+        Boolean(updated.personal?.emergencyContactName?.trim()),
+        Boolean(updated.personal?.emergencyContactPhone?.trim()),
+        Boolean(updated.employment?.workLocation?.trim()),
+        Boolean(updated.bank?.accountNumber?.trim()),
+        Boolean(updated.bank?.ifscCode?.trim()),
+        Boolean(updated.legalIdentity?.panNumber?.trim()),
+        Boolean(updated.legalIdentity?.aadhaarNumber?.trim()),
+      ];
+      const nextPct = Math.round(
+        (savedChecks.filter(Boolean).length / savedChecks.length) * 100
+      );
+
+      await AuditService.log({
+        action: 'PROFILE_UPDATED',
+        actor: currentEmployee,
+        targetId: targetEmployee.id,
+        targetType: 'Employee',
+        details: `Updated profile details for ${targetEmployee.name} (${targetEmployee.ecode}), Dept: ${cleanDept}. Completeness: ${nextPct}%.`,
+      });
+      showToast(
+        'success',
+        'Profile Saved',
+        `Profile records for ${targetEmployee.name} have been saved and synced (${savedChecks.filter(Boolean).length}/12 completed).`
+      );
+    } catch (err: any) {
+      showToast(
+        'error',
+        'Save Failed',
+        err?.message || 'Could not save profile changes. Please try again.'
+      );
+    } finally {
+      setSavingProfile(false);
+    }
   };
 
-  const targetNormId = PermissionsService.normalizeEmpId(targetEmployee.id);
-  const targetNormEcode = PermissionsService.normalizeEmpId(targetEmployee.ecode);
+  // Employee Documents (strictly linked to targetEmployee or ALL_EMPLOYEES)
   const empDocuments = documents.filter((d) => {
     if (d.employeeId === 'ALL_EMPLOYEES') return true;
     const docNorm = PermissionsService.normalizeEmpId(d.employeeId);
@@ -197,6 +487,89 @@ export const MyProfilePage: React.FC<{
         (targetNormEcode !== '' && docNorm === targetNormEcode))
     );
   });
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setDocFileError('');
+    const file = e.target.files?.[0] || null;
+    if (!file) {
+      setSelectedFile(null);
+      return;
+    }
+    const ext = file.name.split('.').pop()?.toLowerCase() || '';
+    if (!ALLOWED_DOC_EXTENSIONS.includes(ext)) {
+      setDocFileError(
+        `Unsupported file format (.${ext}). Allowed: ${ALLOWED_DOC_EXTENSIONS.join(', ')}.`
+      );
+      setSelectedFile(null);
+      return;
+    }
+    if (file.size > MAX_DOC_SIZE_BYTES) {
+      setDocFileError('File exceeds the 5 MB upload limit.');
+      setSelectedFile(null);
+      return;
+    }
+    setSelectedFile(file);
+    if (!docTitle.trim()) {
+      setDocTitle(file.name.replace(/\.[^.]+$/, ''));
+    }
+  };
+
+  const handleUploadProfileDocument = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canEditProfile) return;
+    if (!docTitle.trim()) {
+      setDocFileError('Please enter a document name/title.');
+      return;
+    }
+    if (!selectedFile) {
+      setDocFileError('Please select a file from your device.');
+      return;
+    }
+
+    setUploadingDoc(true);
+    setDocFileError('');
+    try {
+      const fileDataUrl = await readFileAsDataUrl(selectedFile);
+      const nowIso = new Date().toISOString();
+      const docId = `doc_${Date.now()}`;
+      const newDoc: ShowupDocument = {
+        id: docId,
+        employeeId: targetEmployee.id,
+        employeeName: `${targetEmployee.name} (${targetEmployee.ecode})`,
+        category: docCategory,
+        title: docTitle.trim(),
+        fileName: selectedFile.name,
+        fileType: selectedFile.type || 'application/octet-stream',
+        fileSizeKb: Math.max(1, Math.round(selectedFile.size / 1024)),
+        fileDataUrl,
+        uploadedAt: nowIso,
+        status: isAdmin ? 'Verified' : 'Pending Verification',
+      };
+
+      await FirestoreEngine.setDocument('showup_documents', docId, newDoc);
+      await AuditService.log({
+        action: 'PROFILE_DOCUMENT_UPLOADED',
+        actor: currentEmployee,
+        targetId: docId,
+        targetType: 'ShowupDocument',
+        details: `Uploaded "${newDoc.title}" (${newDoc.category}, ${newDoc.fileName}) to ${targetEmployee.name}'s profile.`,
+      });
+
+      showToast(
+        'success',
+        'Document Uploaded',
+        `"${newDoc.title}" has been saved to ${targetEmployee.name}'s profile and synced.`
+      );
+      setUploadModalOpen(false);
+      setDocTitle('');
+      setDocCategory('Education Certificates');
+      setSelectedFile(null);
+    } catch (err: any) {
+      setDocFileError(err?.message || 'Failed to upload document.');
+    } finally {
+      setUploadingDoc(false);
+    }
+  };
 
   const handleDownloadProfileDoc = (d: ShowupDocument) => {
     if (!d.fileDataUrl) {
@@ -214,6 +587,45 @@ export const MyProfilePage: React.FC<{
     a.click();
     document.body.removeChild(a);
   };
+
+  const canDeleteDocument = (d: ShowupDocument): boolean => {
+    if (isAdmin) return true;
+    if (d.employeeId === 'ALL_EMPLOYEES') return false;
+    if (d.category === 'Leave Calculation Summary') return false;
+    return isViewingOwnProfile;
+  };
+
+  const handleDeleteProfileDoc = async (d: ShowupDocument) => {
+    if (!canDeleteDocument(d)) return;
+    if (
+      !window.confirm(
+        `Delete "${d.title}" (${d.fileName}) permanently from ${targetEmployee.name}'s documents?`
+      )
+    ) {
+      return;
+    }
+    setDeletingDocId(d.id);
+    try {
+      await FirestoreEngine.deleteDocument('showup_documents', d.id);
+      await AuditService.log({
+        action: 'PROFILE_DOCUMENT_DELETED',
+        actor: currentEmployee,
+        targetId: d.id,
+        targetType: 'ShowupDocument',
+        details: `Deleted document "${d.title}" (${d.fileName}) from ${targetEmployee.name}'s profile.`,
+      });
+      showToast('success', 'Document Deleted', `"${d.title}" has been removed.`);
+    } catch (err: any) {
+      showToast(
+        'error',
+        'Delete Failed',
+        err?.message || 'Could not delete document.'
+      );
+    } finally {
+      setDeletingDocId(null);
+    }
+  };
+
   const managerRecord = PermissionsService.getReportingManager(
     targetEmployee,
     allEmployees
@@ -223,10 +635,7 @@ export const MyProfilePage: React.FC<{
     allEmployees
   );
 
-  // Strict RBAC for Inspect Directory Profile switcher:
-  // - Admin / CEO / Accounts: all employees
-  // - Managers with direct reports: themselves + their direct reports only
-  // - Regular employees: only themselves
+  // Strict RBAC for Inspect Directory Profile switcher
   const inspectableEmployees = (() => {
     if (
       PermissionsService.isAdminOrCEO(currentEmployee) ||
@@ -251,6 +660,11 @@ export const MyProfilePage: React.FC<{
       setSelectedEmpId(currentEmployee.id);
     }
   }, [inspectableEmployees, selectedEmpId, currentEmployee.id]);
+
+  const highlightClass = (fieldId: string) =>
+    highlightedFieldId === fieldId
+      ? 'ring-2 ring-sky-500 border-sky-500 bg-sky-50/40 transition-all'
+      : '';
 
   return (
     <div className="space-y-5">
@@ -293,11 +707,15 @@ export const MyProfilePage: React.FC<{
                 {targetEmployee.email}
               </p>
               <div className="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-sky-50 border border-sky-200 text-[11px] text-sky-900">
-                <span className="font-semibold text-sky-700">Reporting Manager:</span>
+                <span className="font-semibold text-sky-700">
+                  Reporting Manager:
+                </span>
                 {managerRecord ? (
                   <span className="font-bold">
                     {managerRecord.name} ({managerRecord.ecode})
-                    {managerRecord.designation ? ` • ${managerRecord.designation}` : ''}
+                    {managerRecord.designation
+                      ? ` • ${managerRecord.designation}`
+                      : ''}
                   </span>
                 ) : (
                   <span className="text-neutral-600 font-medium">
@@ -324,7 +742,8 @@ export const MyProfilePage: React.FC<{
                 >
                   {inspectableEmployees.map((e) => (
                     <option key={e.id} value={e.id}>
-                      {e.ecode} — {e.name} ({e.id === currentEmployee.id ? 'You' : e.role})
+                      {e.ecode} — {e.name} (
+                      {e.id === currentEmployee.id ? 'You' : e.role})
                     </option>
                   ))}
                 </select>
@@ -337,9 +756,7 @@ export const MyProfilePage: React.FC<{
                 <span className="text-neutral-700">Profile Completeness</span>
                 <span
                   className={
-                    completenessPct === 100
-                      ? 'text-emerald-700'
-                      : 'text-sky-700'
+                    isProfileFullyComplete ? 'text-emerald-700' : 'text-sky-700'
                   }
                 >
                   {completenessPct}%
@@ -348,18 +765,74 @@ export const MyProfilePage: React.FC<{
               <div className="w-full h-2 bg-neutral-200 rounded-sm overflow-hidden mt-1.5">
                 <div
                   className={`h-full transition-all ${
-                    completenessPct === 100 ? 'bg-emerald-600' : 'bg-sky-600'
+                    isProfileFullyComplete ? 'bg-emerald-600' : 'bg-sky-600'
                   }`}
                   style={{ width: `${completenessPct}%` }}
                 />
               </div>
               <div className="text-[10px] text-neutral-500 mt-1">
-                {completedCount} of {completenessChecks.length} attributes verified
+                {completedCount} of {totalChecklistCount} attributes verified
               </div>
             </div>
           </div>
         </div>
       </Card>
+
+      {/* TEMPORARY 12-ATTRIBUTE PROFILE COMPLETION CHECKLIST
+          Automatically disappears once all 12 saved attributes are completed */}
+      {!isProfileFullyComplete && (
+        <Card
+          title={
+            <div className="flex items-center gap-2">
+              <ClipboardCheck className="w-4 h-4 text-sky-600" />
+              <span>Profile Completion Checklist</span>
+              <Badge variant="warning">
+                {completedCount}/{totalChecklistCount} Completed ({completenessPct}%)
+              </Badge>
+            </div>
+          }
+          subtitle="Complete and save all 12 required profile attributes below. Click any pending item to jump directly to its section — this checklist will automatically disappear once your profile reaches 12/12."
+        >
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {profileChecklistItems.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => navigateToChecklistItem(item.tab, item.fieldId)}
+                className={`flex items-center justify-between gap-2 p-2.5 rounded-lg border text-left transition-all cursor-pointer ${
+                  item.completed
+                    ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
+                    : 'bg-amber-50/60 border-amber-200 text-amber-950 hover:bg-amber-100/70 hover:border-amber-300'
+                }`}
+              >
+                <div className="flex items-start gap-2 min-w-0">
+                  {item.completed ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                  ) : (
+                    <Circle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+                  )}
+                  <div className="min-w-0">
+                    <div
+                      className={`text-xs font-bold truncate ${
+                        item.completed ? 'line-through opacity-80' : ''
+                      }`}
+                    >
+                      {item.label}
+                    </div>
+                    <div className="text-[10px] text-neutral-500 truncate">
+                      {item.sectionLabel} •{' '}
+                      {item.completed ? 'Saved' : 'Pending'}
+                    </div>
+                  </div>
+                </div>
+                {!item.completed && (
+                  <ArrowRight className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                )}
+              </button>
+            ))}
+          </div>
+        </Card>
+      )}
 
       {/* 5-Tab Profile Navigation */}
       <Tabs
@@ -392,7 +865,7 @@ export const MyProfilePage: React.FC<{
           },
         ]}
         activeTab={activeTab}
-        onChange={(id) => setActiveTab(id as any)}
+        onChange={(id) => setActiveTab(id as ProfileTabId)}
       />
 
       <form onSubmit={handleSaveProfile}>
@@ -406,9 +879,10 @@ export const MyProfilePage: React.FC<{
                   type="submit"
                   variant="primary"
                   size="sm"
+                  disabled={savingProfile}
                   icon={<Save className="w-4 h-4" />}
                 >
-                  Save Changes
+                  {savingProfile ? 'Saving...' : 'Save Changes'}
                 </Button>
               )
             }
@@ -419,10 +893,13 @@ export const MyProfilePage: React.FC<{
                   Full Legal Name
                 </label>
                 <input
+                  id="profile-field-name"
                   type="text"
                   disabled
                   value={targetEmployee.name}
-                  className="w-full px-3 py-2 text-xs border border-neutral-200 rounded-lg bg-neutral-100"
+                  className={`w-full px-3 py-2 text-xs border border-neutral-200 rounded-lg bg-neutral-100 ${highlightClass(
+                    'profile-field-name'
+                  )}`}
                 />
               </div>
               <div>
@@ -430,10 +907,13 @@ export const MyProfilePage: React.FC<{
                   Official Corporate Email
                 </label>
                 <input
+                  id="profile-field-email"
                   type="text"
                   disabled
                   value={targetEmployee.email}
-                  className="w-full px-3 py-2 text-xs font-mono border border-neutral-200 rounded-lg bg-neutral-100"
+                  className={`w-full px-3 py-2 text-xs font-mono border border-neutral-200 rounded-lg bg-neutral-100 ${highlightClass(
+                    'profile-field-email'
+                  )}`}
                 />
               </div>
               <div>
@@ -441,12 +921,18 @@ export const MyProfilePage: React.FC<{
                   Primary Mobile Number
                 </label>
                 <input
+                  id="profile-field-phone"
                   type="text"
                   disabled={!canEditProfile}
                   value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
+                  onChange={(e) => {
+                    setPhone(e.target.value);
+                    setIsFormDirty(true);
+                  }}
                   placeholder="+91 98450 00000"
-                  className="w-full px-3 py-2 text-xs border border-neutral-300 rounded-lg disabled:bg-neutral-100"
+                  className={`w-full px-3 py-2 text-xs border border-neutral-300 rounded-lg disabled:bg-neutral-100 ${highlightClass(
+                    'profile-field-phone'
+                  )}`}
                 />
               </div>
               <div>
@@ -457,7 +943,10 @@ export const MyProfilePage: React.FC<{
                   type="date"
                   disabled={!canEditProfile}
                   value={dateOfBirth}
-                  onChange={(e) => setDateOfBirth(e.target.value)}
+                  onChange={(e) => {
+                    setDateOfBirth(e.target.value);
+                    setIsFormDirty(true);
+                  }}
                   className="w-full px-3 py-2 text-xs font-mono border border-neutral-300 rounded-lg disabled:bg-neutral-100"
                 />
               </div>
@@ -481,12 +970,18 @@ export const MyProfilePage: React.FC<{
                   Residential Address
                 </label>
                 <input
+                  id="profile-field-address"
                   type="text"
                   disabled={!canEditProfile}
                   value={address}
-                  onChange={(e) => setAddress(e.target.value)}
+                  onChange={(e) => {
+                    setAddress(e.target.value);
+                    setIsFormDirty(true);
+                  }}
                   placeholder="Full street address, city, state, PIN"
-                  className="w-full px-3 py-2 text-xs border border-neutral-300 rounded-lg disabled:bg-neutral-100"
+                  className={`w-full px-3 py-2 text-xs border border-neutral-300 rounded-lg disabled:bg-neutral-100 ${highlightClass(
+                    'profile-field-address'
+                  )}`}
                 />
               </div>
             </div>
@@ -496,16 +991,17 @@ export const MyProfilePage: React.FC<{
         {activeTab === 'employment' && (
           <Card
             title="Employment & Organizational Placement"
-            subtitle="Official role, vertical, hierarchy level, and probation/notice terms."
+            subtitle="Official role, department, work location, and probation/notice terms."
             action={
               canEditProfile && (
                 <Button
                   type="submit"
                   variant="primary"
                   size="sm"
+                  disabled={savingProfile}
                   icon={<Save className="w-4 h-4" />}
                 >
-                  Save Changes
+                  {savingProfile ? 'Saving...' : 'Save Changes'}
                 </Button>
               )
             }
@@ -517,14 +1013,23 @@ export const MyProfilePage: React.FC<{
                   {targetEmployee.ecode}
                 </div>
               </div>
-              <div className="p-3 bg-neutral-50 border border-neutral-200 rounded-lg">
-                <div className="text-[11px] text-neutral-500">Department & Vertical</div>
+              <div
+                id="profile-field-designation"
+                className={`p-3 bg-neutral-50 border border-neutral-200 rounded-lg ${highlightClass(
+                  'profile-field-designation'
+                )}`}
+              >
+                <div className="text-[11px] text-neutral-500">
+                  Designation &amp; Vertical
+                </div>
                 <div className="text-sm font-bold text-neutral-900 mt-0.5">
-                  {targetEmployee.department} • {targetEmployee.vertical}
+                  {targetEmployee.designation} • {targetEmployee.vertical}
                 </div>
               </div>
               <div className="p-3 bg-sky-50/70 border border-sky-200 rounded-lg">
-                <div className="text-[11px] font-semibold text-sky-700">Reporting Manager</div>
+                <div className="text-[11px] font-semibold text-sky-700">
+                  Reporting Manager
+                </div>
                 <div className="text-sm font-bold text-neutral-900 mt-0.5">
                   {managerRecord
                     ? `${managerRecord.name} (${managerRecord.ecode})`
@@ -538,13 +1043,17 @@ export const MyProfilePage: React.FC<{
                 )}
               </div>
               <div className="p-3 bg-neutral-50 border border-neutral-200 rounded-lg">
-                <div className="text-[11px] text-neutral-500">Date of Joining</div>
+                <div className="text-[11px] text-neutral-500">
+                  Date of Joining
+                </div>
                 <div className="text-sm font-mono font-bold text-neutral-900 mt-0.5">
                   {targetEmployee.dateOfJoining}
                 </div>
               </div>
               <div className="p-3 bg-neutral-50 border border-neutral-200 rounded-lg">
-                <div className="text-[11px] text-neutral-500">Probation Period</div>
+                <div className="text-[11px] text-neutral-500">
+                  Probation Period
+                </div>
                 <div className="text-sm font-bold text-neutral-900 mt-0.5">
                   {targetEmployee.employment?.probationPeriodMonths ?? 3} Months
                 </div>
@@ -557,17 +1066,51 @@ export const MyProfilePage: React.FC<{
               </div>
             </div>
 
-            <div className="mt-4 max-w-md">
-              <label className="block text-xs font-bold text-neutral-700 mb-1">
-                Primary Work Location
-              </label>
-              <input
-                type="text"
-                disabled={!canEditProfile}
-                value={workLocation}
-                onChange={(e) => setWorkLocation(e.target.value)}
-                className="w-full px-3 py-2 text-xs border border-neutral-300 rounded-lg disabled:bg-neutral-100"
-              />
+            <div className="mt-5 grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-bold text-neutral-700 mb-1">
+                  Department
+                </label>
+                <select
+                  id="profile-field-department"
+                  disabled={!canEditProfile}
+                  value={department}
+                  onChange={(e) => {
+                    setDepartment(e.target.value);
+                    setIsFormDirty(true);
+                  }}
+                  className="w-full px-3 py-2 text-xs font-medium border border-neutral-300 rounded-lg bg-white disabled:bg-neutral-100"
+                >
+                  {availableDepartments.map((dept) => (
+                    <option key={dept} value={dept}>
+                      {dept}
+                    </option>
+                  ))}
+                </select>
+                <p className="text-[11px] text-neutral-500 mt-1">
+                  Populated from existing organization departments. Updates sync across all modules.
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-neutral-700 mb-1">
+                  Primary Work Location
+                </label>
+                <input
+                  id="profile-field-work-location"
+                  type="text"
+                  disabled={!canEditProfile}
+                  value={workLocation}
+                  onChange={(e) => {
+                    setWorkLocation(e.target.value);
+                    setIsFormDirty(true);
+                  }}
+                  placeholder="e.g. Pune HQ, Hybrid, Remote"
+                  className={`w-full px-3 py-2 text-xs border border-neutral-300 rounded-lg disabled:bg-neutral-100 ${highlightClass(
+                    'profile-field-work-location'
+                  )}`}
+                />
+              </div>
             </div>
           </Card>
         )}
@@ -583,9 +1126,10 @@ export const MyProfilePage: React.FC<{
                   type="submit"
                   variant="primary"
                   size="sm"
+                  disabled={savingProfile}
                   icon={<Save className="w-4 h-4" />}
                 >
-                  Save Statutory Records
+                  {savingProfile ? 'Saving...' : 'Save Statutory Records'}
                 </Button>
               )
             }
@@ -598,8 +1142,11 @@ export const MyProfilePage: React.FC<{
                     Strict RBAC Confidentiality Barrier
                   </h4>
                   <p className="text-xs text-rose-700 mt-1">
-                    Bank accounts and statutory tax identifiers (PAN, Aadhaar, UAN) for{' '}
-                    <strong>{targetEmployee.name}</strong> are restricted. Only the employee themselves, Corporate Admin, or designated Finance & Accounts staff may view or edit these records.
+                    Bank accounts and statutory tax identifiers (PAN, Aadhaar,
+                    UAN) for <strong>{targetEmployee.name}</strong> are
+                    restricted. Only the employee themselves, Corporate Admin,
+                    or designated Finance &amp; Accounts staff may view or edit
+                    these records.
                   </p>
                 </div>
               </div>
@@ -608,7 +1155,7 @@ export const MyProfilePage: React.FC<{
                 <Lock className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
                 <div>
                   <h4 className="text-sm font-bold text-amber-900">
-                    Compensation & Banking Lock Active
+                    Compensation &amp; Banking Lock Active
                   </h4>
                   <p className="text-xs text-amber-800 mt-1">
                     {lockConfig?.lockMessage}
@@ -620,7 +1167,8 @@ export const MyProfilePage: React.FC<{
                 <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg flex items-center gap-2 text-xs text-emerald-800">
                   <ShieldCheck className="w-4 h-4 shrink-0" />
                   <span>
-                    Authorized RBAC Access Verified: You have permission to view and update statutory tax & banking identifiers.
+                    Authorized RBAC Access Verified: You have permission to view
+                    and update statutory tax &amp; banking identifiers.
                   </span>
                 </div>
 
@@ -632,7 +1180,10 @@ export const MyProfilePage: React.FC<{
                     <input
                       type="text"
                       value={bankName}
-                      onChange={(e) => setBankName(e.target.value)}
+                      onChange={(e) => {
+                        setBankName(e.target.value);
+                        setIsFormDirty(true);
+                      }}
                       placeholder="e.g. HDFC Bank Ltd"
                       className="w-full px-3 py-2 text-xs border border-neutral-300 rounded-lg"
                     />
@@ -642,11 +1193,17 @@ export const MyProfilePage: React.FC<{
                       Account Number
                     </label>
                     <input
+                      id="profile-field-account-number"
                       type="text"
                       value={accountNumber}
-                      onChange={(e) => setAccountNumber(e.target.value)}
+                      onChange={(e) => {
+                        setAccountNumber(e.target.value);
+                        setIsFormDirty(true);
+                      }}
                       placeholder="50100XXXXXXXXX"
-                      className="w-full px-3 py-2 text-xs font-mono border border-neutral-300 rounded-lg"
+                      className={`w-full px-3 py-2 text-xs font-mono border border-neutral-300 rounded-lg ${highlightClass(
+                        'profile-field-account-number'
+                      )}`}
                     />
                   </div>
                   <div>
@@ -654,11 +1211,17 @@ export const MyProfilePage: React.FC<{
                       IFSC Code
                     </label>
                     <input
+                      id="profile-field-ifsc"
                       type="text"
                       value={ifscCode}
-                      onChange={(e) => setIfscCode(e.target.value)}
+                      onChange={(e) => {
+                        setIfscCode(e.target.value);
+                        setIsFormDirty(true);
+                      }}
                       placeholder="HDFC0001204"
-                      className="w-full px-3 py-2 text-xs font-mono uppercase border border-neutral-300 rounded-lg"
+                      className={`w-full px-3 py-2 text-xs font-mono uppercase border border-neutral-300 rounded-lg ${highlightClass(
+                        'profile-field-ifsc'
+                      )}`}
                     />
                   </div>
                   <div>
@@ -668,7 +1231,10 @@ export const MyProfilePage: React.FC<{
                     <input
                       type="text"
                       value={branchName}
-                      onChange={(e) => setBranchName(e.target.value)}
+                      onChange={(e) => {
+                        setBranchName(e.target.value);
+                        setIsFormDirty(true);
+                      }}
                       placeholder="Corporate Branch"
                       className="w-full px-3 py-2 text-xs border border-neutral-300 rounded-lg"
                     />
@@ -679,11 +1245,17 @@ export const MyProfilePage: React.FC<{
                       Permanent Account Number (PAN)
                     </label>
                     <input
+                      id="profile-field-pan"
                       type="text"
                       value={panNumber}
-                      onChange={(e) => setPanNumber(e.target.value)}
+                      onChange={(e) => {
+                        setPanNumber(e.target.value);
+                        setIsFormDirty(true);
+                      }}
                       placeholder="ABCDE1234F"
-                      className="w-full px-3 py-2 text-xs font-mono uppercase border border-neutral-300 rounded-lg"
+                      className={`w-full px-3 py-2 text-xs font-mono uppercase border border-neutral-300 rounded-lg ${highlightClass(
+                        'profile-field-pan'
+                      )}`}
                     />
                   </div>
                   <div>
@@ -691,11 +1263,17 @@ export const MyProfilePage: React.FC<{
                       Aadhaar Number
                     </label>
                     <input
+                      id="profile-field-aadhaar"
                       type="text"
                       value={aadhaarNumber}
-                      onChange={(e) => setAadhaarNumber(e.target.value)}
+                      onChange={(e) => {
+                        setAadhaarNumber(e.target.value);
+                        setIsFormDirty(true);
+                      }}
                       placeholder="XXXX-XXXX-XXXX"
-                      className="w-full px-3 py-2 text-xs font-mono border border-neutral-300 rounded-lg"
+                      className={`w-full px-3 py-2 text-xs font-mono border border-neutral-300 rounded-lg ${highlightClass(
+                        'profile-field-aadhaar'
+                      )}`}
                     />
                   </div>
                   <div>
@@ -705,7 +1283,10 @@ export const MyProfilePage: React.FC<{
                     <input
                       type="text"
                       value={uanNumber}
-                      onChange={(e) => setUanNumber(e.target.value)}
+                      onChange={(e) => {
+                        setUanNumber(e.target.value);
+                        setIsFormDirty(true);
+                      }}
                       placeholder="100XXXXXXXXX"
                       className="w-full px-3 py-2 text-xs font-mono border border-neutral-300 rounded-lg"
                     />
@@ -717,7 +1298,10 @@ export const MyProfilePage: React.FC<{
                     <input
                       type="text"
                       value={passportNumber}
-                      onChange={(e) => setPassportNumber(e.target.value)}
+                      onChange={(e) => {
+                        setPassportNumber(e.target.value);
+                        setIsFormDirty(true);
+                      }}
                       placeholder="ZXXXXXXX"
                       className="w-full px-3 py-2 text-xs font-mono uppercase border border-neutral-300 rounded-lg"
                     />
@@ -731,12 +1315,44 @@ export const MyProfilePage: React.FC<{
         {activeTab === 'documents' && (
           <Card
             title="Verified Employee Document Repository"
-            subtitle="Synchronized with Show Up Document Vault (showup_documents)."
+            subtitle="Upload, view, and download personal documents — synchronized with Show Up Document Vault (showup_documents)."
+            action={
+              canEditProfile && (
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  icon={<Upload className="w-4 h-4" />}
+                  onClick={() => {
+                    setDocFileError('');
+                    setUploadModalOpen(true);
+                  }}
+                >
+                  Add Document
+                </Button>
+              )
+            }
           >
             {empDocuments.length === 0 ? (
               <EmptyState
                 title="No Documents Uploaded for This Employee"
-                description="Upload Education Certificates, Employment/Legal contracts, or Identity/Tax proofs in the Show Up → Document Vault tab."
+                description="Upload Education Certificates, Employment/Legal contracts, or Identity/Tax proofs directly from your device."
+                action={
+                  canEditProfile ? (
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="sm"
+                      icon={<Upload className="w-4 h-4" />}
+                      onClick={() => {
+                        setDocFileError('');
+                        setUploadModalOpen(true);
+                      }}
+                    >
+                      Add Document
+                    </Button>
+                  ) : undefined
+                }
               />
             ) : (
               <Table
@@ -785,15 +1401,40 @@ export const MyProfilePage: React.FC<{
                       </Badge>
                     </td>
                     <td className="px-4 py-3">
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="outline"
-                        onClick={() => handleDownloadProfileDoc(doc)}
-                        disabled={!doc.fileDataUrl}
-                      >
-                        Download
-                      </Button>
+                      <div className="flex items-center gap-1.5">
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          icon={<Eye className="w-3 h-3" />}
+                          onClick={() => setPreviewDoc(doc)}
+                          disabled={!doc.fileDataUrl}
+                        >
+                          View
+                        </Button>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          icon={<Download className="w-3 h-3" />}
+                          onClick={() => handleDownloadProfileDoc(doc)}
+                          disabled={!doc.fileDataUrl}
+                        >
+                          Download
+                        </Button>
+                        {canDeleteDocument(doc) && (
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="danger"
+                            icon={<Trash2 className="w-3 h-3" />}
+                            disabled={deletingDocId === doc.id}
+                            onClick={() => handleDeleteProfileDoc(doc)}
+                          >
+                            Delete
+                          </Button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -812,9 +1453,10 @@ export const MyProfilePage: React.FC<{
                   type="submit"
                   variant="primary"
                   size="sm"
+                  disabled={savingProfile}
                   icon={<Save className="w-4 h-4" />}
                 >
-                  Save Emergency Contact
+                  {savingProfile ? 'Saving...' : 'Save Emergency Contact'}
                 </Button>
               )
             }
@@ -822,15 +1464,21 @@ export const MyProfilePage: React.FC<{
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 max-w-2xl">
               <div>
                 <label className="block text-xs font-bold text-neutral-700 mb-1">
-                  Emergency Contact Name & Relationship
+                  Emergency Contact Name &amp; Relationship
                 </label>
                 <input
+                  id="profile-field-emergency-name"
                   type="text"
                   disabled={!canEditProfile}
                   value={emergencyName}
-                  onChange={(e) => setEmergencyName(e.target.value)}
+                  onChange={(e) => {
+                    setEmergencyName(e.target.value);
+                    setIsFormDirty(true);
+                  }}
                   placeholder="e.g. Rajesh Sharma (Spouse)"
-                  className="w-full px-3 py-2 text-xs border border-neutral-300 rounded-lg disabled:bg-neutral-100"
+                  className={`w-full px-3 py-2 text-xs border border-neutral-300 rounded-lg disabled:bg-neutral-100 ${highlightClass(
+                    'profile-field-emergency-name'
+                  )}`}
                 />
               </div>
               <div>
@@ -838,18 +1486,175 @@ export const MyProfilePage: React.FC<{
                   Emergency Contact Phone Number
                 </label>
                 <input
+                  id="profile-field-emergency-phone"
                   type="text"
                   disabled={!canEditProfile}
                   value={emergencyPhone}
-                  onChange={(e) => setEmergencyPhone(e.target.value)}
+                  onChange={(e) => {
+                    setEmergencyPhone(e.target.value);
+                    setIsFormDirty(true);
+                  }}
                   placeholder="+91 98450 XXXXX"
-                  className="w-full px-3 py-2 text-xs border border-neutral-300 rounded-lg disabled:bg-neutral-100"
+                  className={`w-full px-3 py-2 text-xs border border-neutral-300 rounded-lg disabled:bg-neutral-100 ${highlightClass(
+                    'profile-field-emergency-phone'
+                  )}`}
                 />
               </div>
             </div>
           </Card>
         )}
       </form>
+
+      {/* MODAL: Add Document to My Profile */}
+      <Modal
+        isOpen={uploadModalOpen}
+        onClose={() => {
+          if (!uploadingDoc) setUploadModalOpen(false);
+        }}
+        size="md"
+        title="Add Document to Profile"
+        subtitle={`Upload a document linked securely to ${targetEmployee.name} (${targetEmployee.ecode}).`}
+      >
+        <form onSubmit={handleUploadProfileDocument} className="space-y-4">
+          <div>
+            <label className="block text-xs font-bold text-neutral-700 mb-1">
+              Document Name / Title *
+            </label>
+            <input
+              type="text"
+              required
+              value={docTitle}
+              onChange={(e) => setDocTitle(e.target.value)}
+              placeholder="e.g. Degree Certificate, PAN Card, Offer Letter"
+              className="w-full px-3 py-2 text-xs border border-neutral-300 rounded-lg"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-neutral-700 mb-1">
+              Document Category / Type *
+            </label>
+            <select
+              value={docCategory}
+              onChange={(e) => setDocCategory(e.target.value as DocumentCategory)}
+              className="w-full px-3 py-2 text-xs border border-neutral-300 rounded-lg bg-white"
+            >
+              <option value="Education Certificates">
+                Education Certificates
+              </option>
+              <option value="Identity & Tax">Identity &amp; Tax</option>
+              <option value="Employment & Legal">Employment &amp; Legal</option>
+              <option value="Appraisal Letter">Appraisal Letter</option>
+              <option value="Corporate Policy">Corporate Policy</option>
+              {isAdmin && (
+                <option value="Leave Calculation Summary">
+                  Leave Calculation Summary
+                </option>
+              )}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-neutral-700 mb-1">
+              Select File from Device * (Max 5 MB)
+            </label>
+            <input
+              type="file"
+              accept=".pdf,.png,.jpg,.jpeg,.doc,.docx,.xls,.xlsx,.csv"
+              onChange={handleFileChange}
+              className="w-full text-xs text-neutral-700 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-sky-50 file:text-sky-700 hover:file:bg-sky-100"
+            />
+            {selectedFile && (
+              <p className="text-[11px] text-emerald-700 mt-1 font-mono">
+                Selected: {selectedFile.name} (
+                {Math.max(1, Math.round(selectedFile.size / 1024))} KB)
+              </p>
+            )}
+            {docFileError && (
+              <p className="text-xs text-rose-600 mt-1 font-semibold">
+                {docFileError}
+              </p>
+            )}
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2 border-t border-neutral-200">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={uploadingDoc}
+              onClick={() => setUploadModalOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              disabled={uploadingDoc}
+              icon={<Upload className="w-3.5 h-3.5" />}
+            >
+              {uploadingDoc ? 'Uploading...' : 'Upload Document'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* MODAL: Document Preview */}
+      <Modal
+        isOpen={Boolean(previewDoc)}
+        onClose={() => setPreviewDoc(null)}
+        size="xl"
+        title={previewDoc ? previewDoc.title : 'Document Preview'}
+        subtitle={
+          previewDoc
+            ? `${previewDoc.category} • ${previewDoc.fileName} (${previewDoc.fileSizeKb} KB)`
+            : ''
+        }
+        footer={
+          previewDoc && (
+            <div className="flex items-center gap-2">
+              <Button variant="outline" onClick={() => setPreviewDoc(null)}>
+                Close
+              </Button>
+              <Button
+                variant="primary"
+                icon={<Download className="w-4 h-4" />}
+                onClick={() => handleDownloadProfileDoc(previewDoc)}
+              >
+                Download
+              </Button>
+            </div>
+          )
+        }
+      >
+        {previewDoc?.fileDataUrl && (
+          <div className="w-full min-h-[420px] flex items-center justify-center bg-neutral-50 border border-neutral-200 rounded-xl overflow-hidden">
+            {previewDoc.fileDataUrl.startsWith('data:image/') ? (
+              <img
+                src={previewDoc.fileDataUrl}
+                alt={previewDoc.title}
+                className="max-h-[65vh] object-contain"
+              />
+            ) : previewDoc.fileDataUrl.startsWith('data:application/pdf') ? (
+              <iframe
+                src={previewDoc.fileDataUrl}
+                title={previewDoc.title}
+                className="w-full h-[65vh] border-0"
+              />
+            ) : (
+              <div className="p-8 text-center space-y-2">
+                <FileText className="w-10 h-10 text-sky-600 mx-auto" />
+                <p className="text-xs font-bold text-neutral-800">
+                  Inline preview is available for PDF and Image files.
+                </p>
+                <p className="text-xs text-neutral-500">
+                  Click Download below to open{' '}
+                  <span className="font-mono">{previewDoc.fileName}</span>.
+                </p>
+              </div>
+            )}
+          </div>
+        )}
+      </Modal>
     </div>
   );
 };
