@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Clock, MapPin, CalendarDays, FileText } from 'lucide-react';
 import { Card, Badge, Table, EmptyState, Button } from '../../core/components/DesignSystem';
+import { FirestoreEngine } from '../../core/firebase/firebaseConfig';
+import { PermissionsService } from '../../core/services/permissionsService';
 import {
   extractAttendanceSessions,
   formatDurationMsToHHMM,
@@ -11,13 +13,16 @@ import { exportSingleEmployeeAttendancePdf } from './attendancePdfExporter';
 import type {
   Employee,
   ShowupAttendanceRecord,
+  ShowupRegularization,
   NormalizedLocationStatus,
   AttendanceGeoLocation,
+  AttendanceDeviceInfo,
 } from '../../core/types';
 
 interface DailyAttendanceDetailsTableProps {
   records: ShowupAttendanceRecord[];
   employee?: Employee;
+  regularizations?: ShowupRegularization[];
 }
 
 function formatClockTime(iso?: string): string {
@@ -56,6 +61,14 @@ function formatGpsCoords(gps?: AttendanceGeoLocation, distMeters?: number): stri
   return parts.join(' • ');
 }
 
+function formatDeviceLabel(dev?: AttendanceDeviceInfo): string {
+  if (!dev) return 'Not recorded';
+  const parts = [dev.deviceType, dev.os, dev.browser].filter(
+    (p) => p && p !== 'Unknown'
+  );
+  return parts.length > 0 ? parts.join(' • ') : dev.deviceType || 'Unknown';
+}
+
 function getLocationBadgeVariant(
   loc: NormalizedLocationStatus
 ): 'success' | 'warning' | 'danger' {
@@ -66,13 +79,28 @@ function getLocationBadgeVariant(
 
 export const DailyAttendanceDetailsTable: React.FC<
   DailyAttendanceDetailsTableProps
-> = ({ records, employee }) => {
+> = ({ records, employee, regularizations: regularizationsProp }) => {
   const [selectedMonth, setSelectedMonth] = useState<string>(() =>
     new Date().toISOString().slice(0, 7)
   );
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [liveRegularizations, setLiveRegularizations] = useState<
+    ShowupRegularization[]
+  >([]);
 
   const todayStr = new Date().toISOString().slice(0, 10);
+
+  // Subscribe to showup_regularizations if not passed via prop so Pending/Rejected/Approved status always appears
+  useEffect(() => {
+    if (regularizationsProp) return;
+    const unsub = FirestoreEngine.subscribeCollection<ShowupRegularization>(
+      'showup_regularizations',
+      setLiveRegularizations
+    );
+    return () => unsub();
+  }, [regularizationsProp]);
+
+  const allRegularizations = regularizationsProp || liveRegularizations;
 
   // Tick every 30s so any ongoing session today updates its HH:MM live
   useEffect(() => {
@@ -105,7 +133,18 @@ export const DailyAttendanceDetailsTable: React.FC<
       key: string;
       date: string;
       rowKind: 'normal' | 'final-regularized' | 'previous-original';
+      regApplied: boolean;
+      regRequestedRange?: string;
+      regStatus?: 'Approved' | 'Pending' | 'Rejected';
       regApprovedBy?: string;
+      prevInTime?: string;
+      prevOutTime?: string;
+      prevInLocation?: NormalizedLocationStatus;
+      prevInGpsText?: string;
+      prevOutLocation?: NormalizedLocationStatus;
+      prevOutGpsText?: string;
+      prevInDevice?: string;
+      prevOutDevice?: string;
       sessionNumber: number;
       totalSessionsForDay: number;
       isFirstRowOfDay: boolean;
@@ -127,7 +166,83 @@ export const DailyAttendanceDetailsTable: React.FC<
       const { sessions } = extractAttendanceSessions(rec.punches, liveTs);
       const dayTotalMs = getRecordNetDurationMs(rec, liveTs);
       const dayTotalHHMM = formatDurationMsToHHMM(dayTotalMs);
-      const hasReg = Boolean(rec.regularization);
+      const hasApprovedReg = Boolean(rec.regularization);
+
+      // Look up latest regularization request for this employee & date (covers Pending / Rejected / Approved)
+      const recEmpNorm = PermissionsService.normalizeEmpId(rec.employeeId);
+      const matchingRegs = allRegularizations
+        .filter(
+          (r) =>
+            r.date === rec.date &&
+            PermissionsService.normalizeEmpId(r.employeeId) === recEmpNorm
+        )
+        .sort((a, b) =>
+          (b.reviewedAt || b.createdAt || '').localeCompare(
+            a.reviewedAt || a.createdAt || ''
+          )
+        );
+      const latestReg = matchingRegs[0];
+      const regApplied = hasApprovedReg || Boolean(latestReg);
+      const regStatus: 'Approved' | 'Pending' | 'Rejected' | undefined = hasApprovedReg
+        ? 'Approved'
+        : latestReg?.status;
+      const regApprovedBy =
+        rec.regularization?.approvedBy || latestReg?.reviewedBy;
+      const regRequestedRange = rec.regularization
+        ? `${rec.regularization.requestedPunchIn} – ${rec.regularization.requestedPunchOut}`
+        : latestReg
+        ? `${latestReg.requestedPunchIn} – ${latestReg.requestedPunchOut}`
+        : undefined;
+
+      // Original (previous) details snapshot for approved regularizations
+      const origPunches = rec.originalPunches || [];
+      const origInPunch = origPunches.find((p) => p.type === 'IN');
+      const origOutPunch = [...origPunches]
+        .reverse()
+        .find((p) => p.type === 'OUT');
+      const origInTs = rec.originalCheckInTimestamp || origInPunch?.timestamp;
+      const origOutTs = rec.originalCheckOutTimestamp || origOutPunch?.timestamp;
+      const origInLoc = normalizeLocationStatus(
+        rec.checkInLocationStatus ||
+          origInPunch?.locationStatus ||
+          rec.locationStatus
+      );
+      const origOutLoc = origOutTs || rec.checkOutLocationStatus
+        ? normalizeLocationStatus(
+            rec.checkOutLocationStatus || origOutPunch?.locationStatus
+          )
+        : undefined;
+      const origInGpsText = formatGpsCoords(
+        rec.checkInLocation || origInPunch?.gpsLocation,
+        rec.checkInDistanceFromOfficeMeters ??
+          origInPunch?.distanceFromOfficeMeters
+      );
+      const origOutGpsText = formatGpsCoords(
+        rec.checkOutLocation || origOutPunch?.gpsLocation,
+        rec.checkOutDistanceFromOfficeMeters ??
+          origOutPunch?.distanceFromOfficeMeters
+      );
+      const origInDev = formatDeviceLabel(
+        rec.checkInDevice || origInPunch?.deviceInfo
+      );
+      const origOutDev = formatDeviceLabel(
+        rec.checkOutDevice || origOutPunch?.deviceInfo
+      );
+
+      const approvedPrevMeta = hasApprovedReg
+        ? {
+            prevInTime: origInTs ? formatClockTime(origInTs) : 'Not recorded',
+            prevOutTime: origOutTs ? formatClockTime(origOutTs) : 'Not recorded',
+            prevInLocation: origInLoc,
+            prevInGpsText: origInGpsText,
+            prevOutLocation: origOutLoc,
+            prevOutGpsText: origOutGpsText,
+            prevInDevice: origInDev,
+            prevOutDevice: origOutDev,
+          }
+        : {};
+
+      const hasReg = hasApprovedReg;
 
       if (sessions.length > 0) {
         sessions.forEach((sess, idx) => {
@@ -168,7 +283,11 @@ export const DailyAttendanceDetailsTable: React.FC<
             key: `${rec.id}_s${sess.sessionNumber}`,
             date: rec.date,
             rowKind: hasReg ? 'final-regularized' : 'normal',
-            regApprovedBy: rec.regularization?.approvedBy,
+            regApplied,
+            regRequestedRange,
+            regStatus,
+            regApprovedBy,
+            ...approvedPrevMeta,
             sessionNumber: sess.sessionNumber,
             totalSessionsForDay: sessions.length,
             isFirstRowOfDay: idx === 0,
@@ -199,7 +318,11 @@ export const DailyAttendanceDetailsTable: React.FC<
           key: `${rec.id}_legacy`,
           date: rec.date,
           rowKind: hasReg ? 'final-regularized' : 'normal',
-          regApprovedBy: rec.regularization?.approvedBy,
+          regApplied,
+          regRequestedRange,
+          regStatus,
+          regApprovedBy,
+          ...approvedPrevMeta,
           sessionNumber: 1,
           totalSessionsForDay: 1,
           isFirstRowOfDay: true,
@@ -252,6 +375,8 @@ export const DailyAttendanceDetailsTable: React.FC<
           key: `${rec.id}_original`,
           date: rec.date,
           rowKind: 'previous-original',
+          regApplied: true,
+          regStatus: 'Approved',
           sessionNumber: 1,
           totalSessionsForDay: 1,
           isFirstRowOfDay: false,
@@ -278,7 +403,7 @@ export const DailyAttendanceDetailsTable: React.FC<
     }
 
     return rows;
-  }, [filteredRecords, todayStr, nowMs]);
+  }, [filteredRecords, todayStr, nowMs, allRegularizations]);
 
   return (
     <Card
@@ -339,6 +464,11 @@ export const DailyAttendanceDetailsTable: React.FC<
             'Location',
             'Duration (HH:MM)',
             'Total Work Duration (Day)',
+            'Reg. Applied',
+            'Approval Status',
+            'Previous Time',
+            'Previous Location',
+            'Previous Device',
           ]}
         >
           {sessionRows.map((row) => {
@@ -465,6 +595,105 @@ export const DailyAttendanceDetailsTable: React.FC<
                     <span className="text-[11px] text-neutral-400">
                       Day Total: {row.dayTotalDurationHHMM}
                     </span>
+                  )}
+                </td>
+                {/* Reg. Applied */}
+                <td className="px-3 py-2.5 text-xs whitespace-nowrap">
+                  {isPrevOrig ? (
+                    <span className="text-neutral-400">—</span>
+                  ) : row.isFirstRowOfDay ? (
+                    row.regApplied ? (
+                      <div>
+                        <Badge variant="info">Yes</Badge>
+                        {row.regRequestedRange && (
+                          <div className="text-[10px] font-mono text-neutral-500 mt-0.5">
+                            {row.regRequestedRange}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <Badge variant="neutral">No</Badge>
+                    )
+                  ) : (
+                    <span className="text-neutral-400">—</span>
+                  )}
+                </td>
+                {/* Approval Status */}
+                <td className="px-3 py-2.5 text-xs whitespace-nowrap">
+                  {isPrevOrig ? (
+                    <span className="text-neutral-400">—</span>
+                  ) : row.isFirstRowOfDay && row.regStatus ? (
+                    <div>
+                      <Badge
+                        variant={
+                          row.regStatus === 'Approved'
+                            ? 'success'
+                            : row.regStatus === 'Pending'
+                            ? 'warning'
+                            : 'danger'
+                        }
+                      >
+                        {row.regStatus}
+                      </Badge>
+                      {row.regApprovedBy && row.regStatus !== 'Pending' && (
+                        <div className="text-[10px] text-neutral-500 mt-0.5">
+                          by {row.regApprovedBy}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <span className="text-neutral-400">—</span>
+                  )}
+                </td>
+                {/* Previous Time (If Approved) */}
+                <td className="px-3 py-2.5 text-xs font-mono whitespace-nowrap">
+                  {!isPrevOrig && row.isFirstRowOfDay && row.regStatus === 'Approved' ? (
+                    <div className="space-y-0.5 text-[11px] text-neutral-600">
+                      <div>In: {row.prevInTime || 'Not recorded'}</div>
+                      <div>Out: {row.prevOutTime || 'Not recorded'}</div>
+                    </div>
+                  ) : (
+                    <span className="text-neutral-400">—</span>
+                  )}
+                </td>
+                {/* Previous Location (If Approved) */}
+                <td className="px-3 py-2.5 text-xs min-w-[170px]">
+                  {!isPrevOrig && row.isFirstRowOfDay && row.regStatus === 'Approved' ? (
+                    <div className="space-y-0.5">
+                      <div className="text-[11px] font-semibold text-neutral-700">
+                        In: {row.prevInLocation || 'Location Unavailable'}
+                      </div>
+                      {row.prevInGpsText && (
+                        <div className="text-[10px] font-mono text-neutral-500">
+                          {row.prevInGpsText}
+                        </div>
+                      )}
+                      {row.prevOutLocation && (
+                        <>
+                          <div className="text-[11px] font-semibold text-neutral-700 mt-0.5">
+                            Out: {row.prevOutLocation}
+                          </div>
+                          {row.prevOutGpsText && (
+                            <div className="text-[10px] font-mono text-neutral-500">
+                              {row.prevOutGpsText}
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  ) : (
+                    <span className="text-neutral-400">—</span>
+                  )}
+                </td>
+                {/* Previous Device Details (If Approved) */}
+                <td className="px-3 py-2.5 text-xs min-w-[160px]">
+                  {!isPrevOrig && row.isFirstRowOfDay && row.regStatus === 'Approved' ? (
+                    <div className="space-y-0.5 text-[11px] text-neutral-600">
+                      <div>In: {row.prevInDevice || 'Not recorded'}</div>
+                      <div>Out: {row.prevOutDevice || 'Not recorded'}</div>
+                    </div>
+                  ) : (
+                    <span className="text-neutral-400">—</span>
                   )}
                 </td>
               </tr>
