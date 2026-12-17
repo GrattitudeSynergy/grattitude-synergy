@@ -787,7 +787,7 @@ export const LeaveManagementRestructured: React.FC<
       );
       return;
     }
-    if (req.status !== 'Pending') {
+    if (!isPendingStatus(req.status)) {
       showToast(
         'error',
         'Cannot Withdraw Leave',
@@ -798,39 +798,47 @@ export const LeaveManagementRestructured: React.FC<
       return;
     }
 
-    const nowIso = new Date().toISOString();
-    await FirestoreEngine.updateDocument<ShowupLeaveRequest>(
-      'showup_leave_requests',
-      req.id,
-      {
-        status: 'Withdrawn',
-        withdrawnAt: nowIso,
+    try {
+      const nowIso = new Date().toISOString();
+      await FirestoreEngine.updateDocument<ShowupLeaveRequest>(
+        'showup_leave_requests',
+        req.id,
+        {
+          status: 'Withdrawn',
+          withdrawnAt: nowIso,
+        }
+      );
+
+      if (req.reportingManagerId) {
+        await NotificationService.create({
+          recipientId: req.reportingManagerId,
+          title: `Leave Request Withdrawn (${req.leaveType})`,
+          message: `${req.employeeName} withdrew their pending ${req.leaveType} request (${req.startDate} to ${req.endDate}, ${req.days}d).`,
+          route: '/showup',
+          actorName: currentEmployee.name,
+        });
       }
-    );
 
-    if (req.reportingManagerId) {
-      await NotificationService.create({
-        recipientId: req.reportingManagerId,
-        title: `Leave Request Withdrawn (${req.leaveType})`,
-        message: `${req.employeeName} withdrew their pending ${req.leaveType} request (${req.startDate} to ${req.endDate}, ${req.days}d).`,
-        route: '/showup',
-        actorName: currentEmployee.name,
+      await AuditService.log({
+        action: 'LEAVE_WITHDRAWN',
+        actor: currentEmployee,
+        targetId: req.id,
+        targetType: 'ShowupLeaveRequest',
+        details: `Withdrew pending ${req.days} day(s) of ${req.leaveType} (${req.startDate} to ${req.endDate}) for ${req.employeeName}.`,
       });
+
+      showToast(
+        'success',
+        'Leave Withdrawn',
+        `Your pending ${req.leaveType} application (${req.startDate} to ${req.endDate}) has been withdrawn.`
+      );
+    } catch (err: any) {
+      showToast(
+        'error',
+        'Withdraw Failed',
+        err?.message || 'Unable to withdraw this leave request. Please try again.'
+      );
     }
-
-    await AuditService.log({
-      action: 'LEAVE_WITHDRAWN',
-      actor: currentEmployee,
-      targetId: req.id,
-      targetType: 'ShowupLeaveRequest',
-      details: `Withdrew pending ${req.days} day(s) of ${req.leaveType} (${req.startDate} to ${req.endDate}) for ${req.employeeName}.`,
-    });
-
-    showToast(
-      'success',
-      'Leave Withdrawn',
-      `Your pending ${req.leaveType} application (${req.startDate} to ${req.endDate}) has been withdrawn.`
-    );
   };
 
   // Withdraw a Pending WFH Request (Strictly blocked once Approved or already decided)
@@ -845,7 +853,7 @@ export const LeaveManagementRestructured: React.FC<
       );
       return;
     }
-    if (w.status !== 'Pending') {
+    if (!isPendingStatus(w.status)) {
       showToast(
         'error',
         'Cannot Withdraw WFH',
@@ -856,39 +864,47 @@ export const LeaveManagementRestructured: React.FC<
       return;
     }
 
-    const nowIso = new Date().toISOString();
-    await FirestoreEngine.updateDocument<ShowupWfhRequest>(
-      'showup_wfh_requests',
-      w.id,
-      {
-        status: 'Withdrawn',
-        withdrawnAt: nowIso,
+    try {
+      const nowIso = new Date().toISOString();
+      await FirestoreEngine.updateDocument<ShowupWfhRequest>(
+        'showup_wfh_requests',
+        w.id,
+        {
+          status: 'Withdrawn',
+          withdrawnAt: nowIso,
+        }
+      );
+
+      if (w.reportingManagerId) {
+        await NotificationService.create({
+          recipientId: w.reportingManagerId,
+          title: 'WFH Request Withdrawn',
+          message: `${w.employeeName} withdrew their pending WFH request (${w.startDate} to ${w.endDate}, ${w.days}d).`,
+          route: '/showup',
+          actorName: currentEmployee.name,
+        });
       }
-    );
 
-    if (w.reportingManagerId) {
-      await NotificationService.create({
-        recipientId: w.reportingManagerId,
-        title: 'WFH Request Withdrawn',
-        message: `${w.employeeName} withdrew their pending WFH request (${w.startDate} to ${w.endDate}, ${w.days}d).`,
-        route: '/showup',
-        actorName: currentEmployee.name,
+      await AuditService.log({
+        action: 'WFH_WITHDRAWN',
+        actor: currentEmployee,
+        targetId: w.id,
+        targetType: 'ShowupWfhRequest',
+        details: `Withdrew pending WFH request (${w.startDate} to ${w.endDate}, ${w.days}d) for ${w.employeeName}.`,
       });
+
+      showToast(
+        'success',
+        'WFH Withdrawn',
+        `Your pending WFH application (${w.startDate} to ${w.endDate}) has been withdrawn.`
+      );
+    } catch (err: any) {
+      showToast(
+        'error',
+        'Withdraw Failed',
+        err?.message || 'Unable to withdraw this WFH request. Please try again.'
+      );
     }
-
-    await AuditService.log({
-      action: 'WFH_WITHDRAWN',
-      actor: currentEmployee,
-      targetId: w.id,
-      targetType: 'ShowupWfhRequest',
-      details: `Withdrew pending WFH request (${w.startDate} to ${w.endDate}, ${w.days}d) for ${w.employeeName}.`,
-    });
-
-    showToast(
-      'success',
-      'WFH Withdrawn',
-      `Your pending WFH application (${w.startDate} to ${w.endDate}) has been withdrawn.`
-    );
   };
 
   // Review Leave (Approve / Reject) and record ledger transaction
@@ -3071,8 +3087,9 @@ export const LeaveManagementRestructured: React.FC<
                         : w.reviewedBy || 'Pending Manager / Admin'}
                     </td>
                     <td className="px-3 py-2.5">
-                      {w.status === 'Pending' ? (
+                      {isPendingStatus(w.status) ? (
                         <Button
+                          type="button"
                           size="xs"
                           variant="outline"
                           icon={<RotateCcw className="w-3 h-3" />}
@@ -3914,8 +3931,9 @@ export const LeaveManagementRestructured: React.FC<
                         : `Reviewed by ${req.reviewedBy || 'Manager'}`}
                     </td>
                     <td className="px-4 py-3">
-                      {req.status === 'Pending' ? (
+                      {isPendingStatus(req.status) ? (
                         <Button
+                          type="button"
                           size="xs"
                           variant="outline"
                           icon={<RotateCcw className="w-3 h-3" />}

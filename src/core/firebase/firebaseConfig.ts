@@ -301,6 +301,48 @@ function canSessionUserReadRequestRecord(
   return false;
 }
 
+function canSessionUserWithdrawPendingRequest(
+  docData: any,
+  partial: Record<string, any>,
+  employeesMap: Record<string, any>
+): boolean {
+  if (!docData || !partial) return false;
+  const currentStatus = String(docData.status || '').trim().toLowerCase();
+  if (currentStatus !== 'pending' && !currentStatus.includes('pending')) {
+    return false;
+  }
+  if (String(partial.status || '').trim() !== 'Withdrawn') {
+    return false;
+  }
+  const allowedKeys = new Set(['status', 'withdrawnAt', 'updatedAt', '_syncedAt']);
+  const keys = Object.keys(partial);
+  if (keys.length === 0 || keys.some((k) => !allowedKeys.has(k))) {
+    return false;
+  }
+  const session = getCurrentSessionUser();
+  if (!session || !session.uid) return false;
+  const sessionUidNorm = normalizeDbEmpId(session.uid);
+  const sessionEmailLower = (session.email || '').trim().toLowerCase();
+  const viewerEmp = Object.values(employeesMap || {}).find((e: any) => {
+    if (!e) return false;
+    return (
+      normalizeDbEmpId(e.id) === sessionUidNorm ||
+      normalizeDbEmpId(e.ecode) === sessionUidNorm ||
+      (sessionEmailLower && (e.email || '').trim().toLowerCase() === sessionEmailLower)
+    );
+  });
+  const sanitized = retrofitAndSanitizeRequestRecord(docData, employeesMap);
+  const reqEmpNorm = normalizeDbEmpId(sanitized.employeeId);
+  const viewerIdNorm = viewerEmp ? normalizeDbEmpId(viewerEmp.id) : sessionUidNorm;
+  const viewerEcodeNorm = viewerEmp ? normalizeDbEmpId(viewerEmp.ecode) : sessionUidNorm;
+  return Boolean(
+    reqEmpNorm &&
+      (reqEmpNorm === viewerIdNorm ||
+        reqEmpNorm === viewerEcodeNorm ||
+        reqEmpNorm === sessionUidNorm)
+  );
+}
+
 function canSessionUserApproveRequestRecord(
   docData: any,
   employeesMap: Record<string, any>
@@ -2966,7 +3008,12 @@ export const FirestoreEngine = {
 
     if (RLS_PROTECTED_REQUEST_COLLECTIONS.has(collectionName) && existingDoc) {
       const empMap = readLocalCollection<any>('employees');
-      if (!canSessionUserApproveRequestRecord(existingDoc, empMap)) {
+      const isSelfWithdraw = canSessionUserWithdrawPendingRequest(
+        existingDoc,
+        partial as Record<string, any>,
+        empMap
+      );
+      if (!isSelfWithdraw && !canSessionUserApproveRequestRecord(existingDoc, empMap)) {
         throw new Error(
           'Database Access Denied (RLS): Only the assigned Reporting Manager or Admin can update or approve this request.'
         );
