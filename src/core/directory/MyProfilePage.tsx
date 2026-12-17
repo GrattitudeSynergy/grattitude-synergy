@@ -340,6 +340,11 @@ export const MyProfilePage: React.FC<{
       targetEmployee.id,
       lockConfig
     );
+  // Employees must always be able to view & update their OWN Bank & Statutory details
+  // (Bank Account, IFSC, PAN, Aadhaar are 4 of the 12 required profile completion attributes).
+  // Compensation lock still restricts CTC/Salary/Payslips in Show Up.
+  const isStatutoryBlocked =
+    isLockedByCompensationPolicy && !isViewingOwnProfile && !isAdmin;
   const canEditProfile =
     isViewingOwnProfile ||
     isAdmin ||
@@ -422,7 +427,7 @@ export const MyProfilePage: React.FC<{
           noticePeriodDays: targetEmployee.employment?.noticePeriodDays ?? 30,
           workLocation: workLocation.trim(),
         },
-        bank: canViewStatutory && !isLockedByCompensationPolicy
+        bank: canViewStatutory && !isStatutoryBlocked
           ? {
               accountNumber: accountNumber.trim(),
               bankName: bankName.trim(),
@@ -430,7 +435,7 @@ export const MyProfilePage: React.FC<{
               branchName: branchName.trim(),
             }
           : targetEmployee.bank,
-        legalIdentity: canViewStatutory && !isLockedByCompensationPolicy
+        legalIdentity: canViewStatutory && !isStatutoryBlocked
           ? {
               panNumber: panNumber.trim().toUpperCase(),
               aadhaarNumber: aadhaarNumber.trim(),
@@ -1130,7 +1135,7 @@ export const MyProfilePage: React.FC<{
             subtitle="PAN, Aadhaar, UAN, Bank Account, and IFSC. Viewable and editable ONLY by the employee themselves, Admin, or designated Accounts staff."
             action={
               canViewStatutory &&
-              !isLockedByCompensationPolicy && (
+              !isStatutoryBlocked && (
                 <Button
                   type="submit"
                   variant="primary"
@@ -1159,7 +1164,7 @@ export const MyProfilePage: React.FC<{
                   </p>
                 </div>
               </div>
-            ) : isLockedByCompensationPolicy ? (
+            ) : isStatutoryBlocked ? (
               <div className="p-6 bg-amber-50 border border-amber-200 rounded-xl flex items-start gap-3">
                 <Lock className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
                 <div>
