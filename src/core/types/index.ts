@@ -617,10 +617,15 @@ export interface ShowupLeaveRequest {
   endDate: string;   // YYYY-MM-DD
   days: number;
   reason: string;
-  status: 'Pending' | 'Approved' | 'Rejected';
+  proofFileName?: string;
+  proofFileType?: string;
+  proofFileSizeKb?: number;
+  proofDataUrl?: string;
+  status: 'Pending' | 'Approved' | 'Rejected' | 'Withdrawn';
   appliedAt: string;
   reviewedBy?: string;
   reviewedAt?: string;
+  withdrawnAt?: string;
   managerComment?: string;
 }
 
@@ -641,10 +646,11 @@ export interface ShowupWfhRequest {
   managerApprovalFileType?: string;
   managerApprovalFileSizeKb?: number;
   managerApprovalDataUrl?: string;
-  status: 'Pending' | 'Approved' | 'Rejected';
+  status: 'Pending' | 'Approved' | 'Rejected' | 'Withdrawn';
   appliedAt: string;
   reviewedBy?: string;
   reviewedAt?: string;
+  withdrawnAt?: string;
   reviewerComment?: string;
 }
 

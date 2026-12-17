@@ -30,13 +30,11 @@ import {
 import { FirestoreEngine } from '../firebase/firebaseConfig';
 import { PermissionsService } from '../services/permissionsService';
 import { AuditService } from '../services/auditService';
-import { SEED_DEFAULT_FORM_FIELDS } from '../seedData';
 import type {
   Employee,
   CompensationLockConfig,
   ShowupDocument,
   DocumentCategory,
-  DynamicFormField,
 } from '../types';
 
 type ProfileTabId =
@@ -78,10 +76,6 @@ export const MyProfilePage: React.FC<{
   const [selectedEmpId, setSelectedEmpId] = useState<string>(currentEmployee.id);
   const [lockConfig, setLockConfig] = useState<CompensationLockConfig | null>(null);
   const [documents, setDocuments] = useState<ShowupDocument[]>([]);
-  const [schemaDepartments, setSchemaDepartments] = useState<string[]>(() => {
-    const deptField = SEED_DEFAULT_FORM_FIELDS.find((f) => f.key === 'department');
-    return deptField?.options || [];
-  });
 
   // Form states for selected employee
   const [department, setDepartment] = useState('');
@@ -137,45 +131,15 @@ export const MyProfilePage: React.FC<{
         setDocuments(items);
       }
     );
-    const unsubSettings = FirestoreEngine.subscribeCollection<any>(
-      'app_settings',
-      (items) => {
-        const schemaDoc = items.find((i) => i.id === 'employee_form_schema');
-        if (schemaDoc && Array.isArray(schemaDoc.fields)) {
-          const deptField = (schemaDoc.fields as DynamicFormField[]).find(
-            (f) => f.key === 'department'
-          );
-          if (deptField?.options && deptField.options.length > 0) {
-            setSchemaDepartments(deptField.options);
-          }
-        }
-      }
-    );
     return () => {
       unsubEmp();
       unsubLock();
       unsubDocs();
-      unsubSettings();
     };
   }, []);
 
   const targetEmployee =
     allEmployees.find((e) => e.id === selectedEmpId) || currentEmployee;
-
-  // Canonical deduplicated list of existing departments (form schema + existing employee records)
-  const availableDepartments = useMemo(() => {
-    const set = new Set<string>();
-    schemaDepartments.forEach((d) => {
-      if (d?.trim()) set.add(d.trim());
-    });
-    allEmployees.forEach((e) => {
-      if (e.department?.trim()) set.add(e.department.trim());
-    });
-    if (targetEmployee.department?.trim()) {
-      set.add(targetEmployee.department.trim());
-    }
-    return Array.from(set).sort((a, b) => a.localeCompare(b));
-  }, [schemaDepartments, allEmployees, targetEmployee.department]);
 
   // Hydrate form fields ONLY when switching employees or when a newer DB snapshot arrives while NOT mid-edit.
   // This prevents background Supabase Realtime syncs from wiping out in-progress user edits!
@@ -371,9 +335,9 @@ export const MyProfilePage: React.FC<{
     e.preventDefault();
     if (!canEditProfile || savingProfile) return;
 
-    const cleanDept = department.trim() || targetEmployee.department;
+    const cleanDept = department.trim();
     if (!cleanDept) {
-      showToast('error', 'Department Required', 'Please select a valid department.');
+      showToast('error', 'Department Required', 'Please enter a valid department.');
       return;
     }
 
@@ -1085,24 +1049,22 @@ export const MyProfilePage: React.FC<{
                 <label className="block text-xs font-bold text-neutral-700 mb-1">
                   Department
                 </label>
-                <select
+                <input
                   id="profile-field-department"
+                  type="text"
                   disabled={!canEditProfile}
                   value={department}
                   onChange={(e) => {
                     setDepartment(e.target.value);
                     setIsFormDirty(true);
                   }}
-                  className="w-full px-3 py-2 text-xs font-medium border border-neutral-300 rounded-lg bg-white disabled:bg-neutral-100"
-                >
-                  {availableDepartments.map((dept) => (
-                    <option key={dept} value={dept}>
-                      {dept}
-                    </option>
-                  ))}
-                </select>
+                  placeholder="Enter your department"
+                  className={`w-full px-3 py-2 text-xs font-medium border border-neutral-300 rounded-lg bg-white disabled:bg-neutral-100 ${highlightClass(
+                    'profile-field-department'
+                  )}`}
+                />
                 <p className="text-[11px] text-neutral-500 mt-1">
-                  Populated from existing organization departments. Updates sync across all modules.
+                  Enter your department name and save. Updates sync across all modules.
                 </p>
               </div>
 

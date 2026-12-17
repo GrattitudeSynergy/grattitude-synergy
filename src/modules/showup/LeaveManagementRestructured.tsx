@@ -17,6 +17,7 @@ import {
   Users,
   Eye,
   Download,
+  RotateCcw,
 } from 'lucide-react';
 import {
   Card,
@@ -88,7 +89,7 @@ export const LeaveManagementRestructured: React.FC<
   // Leave Application Modal State (EL, CSL, AL)
   const [applyModalOpen, setApplyModalOpen] = useState(false);
   const [applySection, setApplySection] = useState<'EL' | 'CSL' | 'AL'>('EL');
-  const [selectedAlType, setSelectedAlType] = useState<string>('Maternity');
+  const [selectedAlType, setSelectedAlType] = useState<string>('Additional Leaves');
   const [leaveStart, setLeaveStart] = useState(
     new Date().toISOString().slice(0, 10)
   );
@@ -97,6 +98,10 @@ export const LeaveManagementRestructured: React.FC<
   );
   const [isHalfDayLeave, setIsHalfDayLeave] = useState(false);
   const [leaveReason, setLeaveReason] = useState('');
+  const [alProofFile, setAlProofFile] = useState<File | null>(null);
+  const [alProofDataUrl, setAlProofDataUrl] = useState<string>('');
+  const [previewLeaveProof, setPreviewLeaveProof] =
+    useState<ShowupLeaveRequest | null>(null);
   const [leaveError, setLeaveError] = useState('');
 
   // WFH Application Form State (Section 4)
@@ -139,11 +144,9 @@ export const LeaveManagementRestructured: React.FC<
   >({
     Maternity: 180,
     Paternity: 15,
-    Bereavement: 5,
-    'Comp Off': 4,
-    Optional: 3,
+    Optional: 4,
     'Special Leave': 5,
-    LWP: 365,
+    LWP: 90,
     'Carryforward Leaves': 0,
     'Leaves Deducted': 0,
   });
@@ -189,7 +192,31 @@ export const LeaveManagementRestructured: React.FC<
     const u1 = FirestoreEngine.subscribeCollection<AdditionalLeaveTypeConfig>(
       'showup_additional_leave_types',
       (items) => {
-        if (items.length > 0) setAlTypes(items);
+        if (items.length > 0) {
+          const normalized = items
+            .filter(
+              (a) =>
+                a.id !== 'AL_BEREAVEMENT' &&
+                a.id !== 'AL_COMP_OFF' &&
+                a.code !== 'Bereavement' &&
+                a.code !== 'Comp Off'
+            )
+            .map((a) => {
+              if (a.code === 'LWP' && a.annualAllocationDays === 365) {
+                return { ...a, annualAllocationDays: 90 };
+              }
+              if (a.code === 'Optional' && a.annualAllocationDays === 3) {
+                return {
+                  ...a,
+                  annualAllocationDays: 4,
+                  eligibilityRule:
+                    'All active employees (max 4 per calendar year).',
+                };
+              }
+              return a;
+            });
+          setAlTypes(normalized);
+        }
       }
     );
     const u2 = FirestoreEngine.subscribeCollection<ShowupWfhRequest>(
@@ -316,12 +343,26 @@ export const LeaveManagementRestructured: React.FC<
     const explicitAdditional =
       myOpeningDoc?.openingAL?.['Additional Leaves'] ??
       myBalanceDoc?.balances?.['Additional Leaves'];
-    const additionalLeaves =
+    const approvedAdditionalUsed = leaveRequests
+      .filter((r) => {
+        const rNorm = PermissionsService.normalizeEmpId(r.employeeId);
+        return (
+          (rNorm === currentNormId || rNorm === currentNormEcode) &&
+          r.leaveType === 'Additional Leaves' &&
+          r.status === 'Approved'
+        );
+      })
+      .reduce((sum, r) => sum + (r.days || 0), 0);
+    const baseAdditional =
       explicitAdditional !== undefined
         ? r2(explicitAdditional)
         : r2(carryForwardLeaves - leavesDeducted);
-    return { carryForwardLeaves, leavesDeducted, additionalLeaves };
-  }, [myOpeningDoc, myBalanceDoc]);
+    const additionalLeaves =
+      myOpeningDoc?.openingAL?.['Additional Leaves'] !== undefined
+        ? r2(baseAdditional - approvedAdditionalUsed)
+        : baseAdditional;
+    return { carryForwardLeaves, leavesDeducted: r2(leavesDeducted + approvedAdditionalUsed), additionalLeaves };
+  }, [myOpeningDoc, myBalanceDoc, leaveRequests, currentNormId, currentNormEcode]);
 
   useEffect(() => {
     if (!myBalanceDoc) return;
@@ -402,10 +443,16 @@ export const LeaveManagementRestructured: React.FC<
         PermissionsService.normalizeEmpId(o.employeeId) === targetNorm ||
         PermissionsService.normalizeEmpId(o.employeeEcode) === targetNorm
     );
-    const openingAllocation =
+    const rawOpeningAllocation =
       empOpeningDoc?.openingAL?.[alConfig.code] ??
       empBalDoc?.balances?.[alConfig.code] ??
       alConfig.annualAllocationDays;
+    const openingAllocation =
+      alConfig.code === 'LWP' && rawOpeningAllocation === 365
+        ? 90
+        : alConfig.code === 'Optional' && rawOpeningAllocation === 3
+        ? 4
+        : rawOpeningAllocation;
 
     const usedDays = leaveRequests
       .filter(
@@ -562,6 +609,47 @@ export const LeaveManagementRestructured: React.FC<
     });
   }, [approvalQueueWfhRequests, teamApprovalStatusFilter]);
 
+  const handleAlProofFileSelect = (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    setLeaveError('');
+    const file = e.target.files?.[0];
+    if (!file) {
+      setAlProofFile(null);
+      setAlProofDataUrl('');
+      return;
+    }
+    const ext = file.name.split('.').pop()?.toLowerCase() || '';
+    const allowed = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'pdf'];
+    if (!allowed.includes(ext)) {
+      setLeaveError(
+        `Invalid proof file format (.${ext}). Please upload PNG, JPG, JPEG, WEBP, or PDF.`
+      );
+      setAlProofFile(null);
+      setAlProofDataUrl('');
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setLeaveError(
+        'Proof file exceeds 5 MB limit. Please upload a smaller image or PDF.'
+      );
+      setAlProofFile(null);
+      setAlProofDataUrl('');
+      return;
+    }
+    setAlProofFile(file);
+    const reader = new FileReader();
+    reader.onload = () => {
+      setAlProofDataUrl(String(reader.result || ''));
+    };
+    reader.onerror = () => {
+      setLeaveError('Failed to read the selected proof file.');
+      setAlProofFile(null);
+      setAlProofDataUrl('');
+    };
+    reader.readAsDataURL(file);
+  };
+
   // Apply for EL, CSL, or AL
   const handleSubmitLeaveApplication = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -605,6 +693,8 @@ export const LeaveManagementRestructured: React.FC<
       availableBalance = myLeaveSummary.el.available;
     } else if (applySection === 'CSL') {
       availableBalance = myLeaveSummary.csl.available;
+    } else if (selectedAlType === 'Additional Leaves') {
+      availableBalance = Math.max(0, myAlCarryForwardSummary.additionalLeaves);
     } else {
       const matchedAl = alTypes.find((a) => a.code === selectedAlType);
       availableBalance = matchedAl
@@ -615,6 +705,13 @@ export const LeaveManagementRestructured: React.FC<
     if (days > availableBalance) {
       setLeaveError(
         `Insufficient ${effectiveLeaveType} balance: requesting ${days} day(s), but only ${availableBalance} day(s) available.`
+      );
+      return;
+    }
+
+    if (applySection === 'AL' && (!alProofFile || !alProofDataUrl)) {
+      setLeaveError(
+        'Please attach a screenshot/document as proof for your Additional Leave request.'
       );
       return;
     }
@@ -631,6 +728,14 @@ export const LeaveManagementRestructured: React.FC<
       endDate: leaveEnd,
       days,
       reason: leaveReason.trim(),
+      ...(applySection === 'AL' && alProofFile && alProofDataUrl
+        ? {
+            proofFileName: alProofFile.name,
+            proofFileType: alProofFile.type,
+            proofFileSizeKb: Math.max(1, Math.round(alProofFile.size / 1024)),
+            proofDataUrl: alProofDataUrl,
+          }
+        : {}),
       status: 'Pending',
       appliedAt: new Date().toISOString(),
     };
@@ -665,7 +770,125 @@ export const LeaveManagementRestructured: React.FC<
     );
     setLeaveReason('');
     setIsHalfDayLeave(false);
+    setAlProofFile(null);
+    setAlProofDataUrl('');
     setApplyModalOpen(false);
+  };
+
+  // Withdraw a Pending Leave Request (Strictly blocked once Approved or already decided)
+  const handleWithdrawLeave = async (req: ShowupLeaveRequest) => {
+    const reqNorm = PermissionsService.normalizeEmpId(req.employeeId);
+    const isOwner = reqNorm === currentNormId || reqNorm === currentNormEcode;
+    if (!isOwner && !isAdmin) {
+      showToast(
+        'error',
+        'Access Denied',
+        'You can only withdraw your own leave applications.'
+      );
+      return;
+    }
+    if (req.status !== 'Pending') {
+      showToast(
+        'error',
+        'Cannot Withdraw Leave',
+        req.status === 'Approved'
+          ? 'This leave has already been approved and cannot be withdrawn.'
+          : `Only pending leave applications can be withdrawn (current status: ${req.status}).`
+      );
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    await FirestoreEngine.updateDocument<ShowupLeaveRequest>(
+      'showup_leave_requests',
+      req.id,
+      {
+        status: 'Withdrawn',
+        withdrawnAt: nowIso,
+      }
+    );
+
+    if (req.reportingManagerId) {
+      await NotificationService.create({
+        recipientId: req.reportingManagerId,
+        title: `Leave Request Withdrawn (${req.leaveType})`,
+        message: `${req.employeeName} withdrew their pending ${req.leaveType} request (${req.startDate} to ${req.endDate}, ${req.days}d).`,
+        route: '/showup',
+        actorName: currentEmployee.name,
+      });
+    }
+
+    await AuditService.log({
+      action: 'LEAVE_WITHDRAWN',
+      actor: currentEmployee,
+      targetId: req.id,
+      targetType: 'ShowupLeaveRequest',
+      details: `Withdrew pending ${req.days} day(s) of ${req.leaveType} (${req.startDate} to ${req.endDate}) for ${req.employeeName}.`,
+    });
+
+    showToast(
+      'success',
+      'Leave Withdrawn',
+      `Your pending ${req.leaveType} application (${req.startDate} to ${req.endDate}) has been withdrawn.`
+    );
+  };
+
+  // Withdraw a Pending WFH Request (Strictly blocked once Approved or already decided)
+  const handleWithdrawWfh = async (w: ShowupWfhRequest) => {
+    const wNorm = PermissionsService.normalizeEmpId(w.employeeId);
+    const isOwner = wNorm === currentNormId || wNorm === currentNormEcode;
+    if (!isOwner && !isAdmin) {
+      showToast(
+        'error',
+        'Access Denied',
+        'You can only withdraw your own WFH applications.'
+      );
+      return;
+    }
+    if (w.status !== 'Pending') {
+      showToast(
+        'error',
+        'Cannot Withdraw WFH',
+        w.status === 'Approved'
+          ? 'This WFH request has already been approved and cannot be withdrawn.'
+          : `Only pending WFH applications can be withdrawn (current status: ${w.status}).`
+      );
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    await FirestoreEngine.updateDocument<ShowupWfhRequest>(
+      'showup_wfh_requests',
+      w.id,
+      {
+        status: 'Withdrawn',
+        withdrawnAt: nowIso,
+      }
+    );
+
+    if (w.reportingManagerId) {
+      await NotificationService.create({
+        recipientId: w.reportingManagerId,
+        title: 'WFH Request Withdrawn',
+        message: `${w.employeeName} withdrew their pending WFH request (${w.startDate} to ${w.endDate}, ${w.days}d).`,
+        route: '/showup',
+        actorName: currentEmployee.name,
+      });
+    }
+
+    await AuditService.log({
+      action: 'WFH_WITHDRAWN',
+      actor: currentEmployee,
+      targetId: w.id,
+      targetType: 'ShowupWfhRequest',
+      details: `Withdrew pending WFH request (${w.startDate} to ${w.endDate}, ${w.days}d) for ${w.employeeName}.`,
+    });
+
+    showToast(
+      'success',
+      'WFH Withdrawn',
+      `Your pending WFH application (${w.startDate} to ${w.endDate}) has been withdrawn.`
+    );
   };
 
   // Review Leave (Approve / Reject) and record ledger transaction
@@ -684,6 +907,15 @@ export const LeaveManagementRestructured: React.FC<
         'error',
         'Access Denied',
         'Only the assigned Reporting Manager or Admin can review this leave request.'
+      );
+      return;
+    }
+
+    if (req.status !== 'Pending') {
+      showToast(
+        'warning',
+        'Already Processed',
+        `This leave request is already ${req.status.toLowerCase()} and cannot be reviewed again.`
       );
       return;
     }
@@ -744,12 +976,24 @@ export const LeaveManagementRestructured: React.FC<
       nextBalances.EL = currentSummary.el.available;
       nextBalances.CSL = currentSummary.csl.available;
       if (sec === 'AL') {
-        const matchedAl = alTypes.find((a) => a.code === req.leaveType);
-        const curAl =
-          nextBalances[req.leaveType] ??
-          matchedAl?.annualAllocationDays ??
-          10;
-        nextBalances[req.leaveType] = Math.max(0, curAl - req.days);
+        if (req.leaveType === 'Additional Leaves') {
+          const curAdditional =
+            nextBalances['Additional Leaves'] ??
+            (nextBalances['Carryforward Leaves'] ?? 0) -
+              (nextBalances['Leaves Deducted'] ?? 0);
+          nextBalances['Additional Leaves'] =
+            Math.round((curAdditional - req.days) * 100) / 100;
+          nextBalances['Leaves Deducted'] =
+            Math.round(((nextBalances['Leaves Deducted'] ?? 0) + req.days) * 100) /
+            100;
+        } else {
+          const matchedAl = alTypes.find((a) => a.code === req.leaveType);
+          const curAl =
+            nextBalances[req.leaveType] ??
+            matchedAl?.annualAllocationDays ??
+            10;
+          nextBalances[req.leaveType] = Math.max(0, curAl - req.days);
+        }
       }
 
       await FirestoreEngine.setDocument(
@@ -872,7 +1116,8 @@ export const LeaveManagementRestructured: React.FC<
 
     // 1. Check duplicate or overlapping WFH applications for this employee
     const overlapping = myWfhRequests.find((existing) => {
-      if (existing.status === 'Rejected') return false;
+      if (existing.status === 'Rejected' || existing.status === 'Withdrawn')
+        return false;
       const exStart = new Date(existing.startDate).getTime();
       const exEnd = new Date(existing.endDate).getTime();
       return startMs <= exEnd && endMs >= exStart;
@@ -889,7 +1134,8 @@ export const LeaveManagementRestructured: React.FC<
     const monthWfhReqs = myWfhRequests.filter(
       (w) =>
         (w.monthKey === startMonth || w.startDate.startsWith(startMonth)) &&
-        w.status !== 'Rejected'
+        w.status !== 'Rejected' &&
+        w.status !== 'Withdrawn'
     );
     const alreadyCommittedDays =
       Math.round(
@@ -983,6 +1229,15 @@ export const LeaveManagementRestructured: React.FC<
         'error',
         'Access Denied',
         'Only the Reporting Manager or Admin can review this WFH application.'
+      );
+      return;
+    }
+
+    if (req.status !== 'Pending') {
+      showToast(
+        'warning',
+        'Already Processed',
+        `This WFH request is already ${req.status.toLowerCase()} and cannot be reviewed again.`
       );
       return;
     }
@@ -1448,11 +1703,9 @@ export const LeaveManagementRestructured: React.FC<
       const alMap: Record<string, number> = {
         Maternity: 180,
         Paternity: 15,
-        Bereavement: 5,
-        'Comp Off': 4,
-        Optional: 3,
+        Optional: 4,
         'Special Leave': 5,
-        LWP: 365,
+        LWP: 90,
         ...(existingOpening?.openingAL || {}),
         'Carryforward Leaves': carryForward,
         'Leaves Deducted': leavesDeducted,
@@ -1668,7 +1921,7 @@ export const LeaveManagementRestructured: React.FC<
     for (const line of lines) {
       if (line.toLowerCase().startsWith('ecode,')) continue; // skip header
       const parts = line.split(',').map((p) => p.trim());
-      const [rawEcode, rawEl, rawCsl, rawCompOff, rawEffDate, ...remParts] =
+      const [rawEcode, rawEl, rawCsl, _rawUnused, rawEffDate, ...remParts] =
         parts;
       if (!rawEcode) continue;
 
@@ -1682,7 +1935,6 @@ export const LeaveManagementRestructured: React.FC<
 
       const elVal = parseFloat(rawEl || '0') || 0;
       const cslVal = parseFloat(rawCsl || '0') || 0;
-      const compVal = parseFloat(rawCompOff || '4') || 4;
       const effDate = rawEffDate || openingEffectiveDate;
       const rem = remParts.join(', ') || 'Bulk CSV Opening Balance Upload';
 
@@ -1692,7 +1944,6 @@ export const LeaveManagementRestructured: React.FC<
         cslVal,
         {
           ...openingAlInputs,
-          'Comp Off': compVal,
         },
         effDate,
         rem
@@ -1851,7 +2102,7 @@ export const LeaveManagementRestructured: React.FC<
             </span>
           </div>
           <div className="text-[11px] text-neutral-500 mt-1">
-            Maternity, Paternity, Bereavement, Comp Off
+            Maternity, Paternity, Restricted Holiday, LWP
           </div>
         </button>
 
@@ -2393,7 +2644,7 @@ export const LeaveManagementRestructured: React.FC<
         <div className="space-y-5">
           <Card
             title="Section 3: Additional Leaves (AL) — Special & Statutory Leave Categories"
-            subtitle="All leave types other than EL and CSL (Maternity Leave, Paternity Leave, Bereavement Leave, Compensatory Off, Optional Holiday, Special Leave, LWP). Does not follow monthly EL/CSL accrual."
+            subtitle="All leave types other than EL and CSL (Additional Leaves, Maternity Leave, Paternity Leave, Optional / Restricted Holiday, Special Leave, LWP). Does not follow monthly EL/CSL accrual."
             action={
               <div className="flex items-center gap-2">
                 {isAdmin && (
@@ -2421,6 +2672,9 @@ export const LeaveManagementRestructured: React.FC<
                   icon={<Plus className="w-4 h-4" />}
                   onClick={() => {
                     setApplySection('AL');
+                    setSelectedAlType('Additional Leaves');
+                    setAlProofFile(null);
+                    setAlProofDataUrl('');
                     setLeaveError('');
                     setApplyModalOpen(true);
                   }}
@@ -2456,15 +2710,33 @@ export const LeaveManagementRestructured: React.FC<
                 </div>
               </div>
 
-              <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl">
-                <div className="text-[11px] font-bold uppercase tracking-wide text-emerald-800">
-                  Additional Leaves
+              <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl flex flex-col justify-between">
+                <div>
+                  <div className="text-[11px] font-bold uppercase tracking-wide text-emerald-800">
+                    Additional Leaves
+                  </div>
+                  <div className="text-2xl font-mono font-extrabold text-emerald-950 mt-1">
+                    {myAlCarryForwardSummary.additionalLeaves} d
+                  </div>
+                  <div className="text-[11px] text-emerald-700 mt-0.5 font-mono">
+                    = Carryforward ({myAlCarryForwardSummary.carryForwardLeaves}) − Deducted ({myAlCarryForwardSummary.leavesDeducted})
+                  </div>
                 </div>
-                <div className="text-2xl font-mono font-extrabold text-emerald-950 mt-1">
-                  {myAlCarryForwardSummary.additionalLeaves} d
-                </div>
-                <div className="text-[11px] text-emerald-700 mt-0.5 font-mono">
-                  = Carryforward ({myAlCarryForwardSummary.carryForwardLeaves}) − Deducted ({myAlCarryForwardSummary.leavesDeducted})
+                <div className="mt-2.5 flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setApplySection('AL');
+                      setSelectedAlType('Additional Leaves');
+                      setAlProofFile(null);
+                      setAlProofDataUrl('');
+                      setLeaveError('');
+                      setApplyModalOpen(true);
+                    }}
+                    className="px-2.5 py-1 text-[11px] font-bold bg-emerald-700 text-white rounded-md hover:bg-emerald-800 cursor-pointer"
+                  >
+                    Apply Additional Leave
+                  </button>
                 </div>
               </div>
             </div>
@@ -2530,6 +2802,8 @@ export const LeaveManagementRestructured: React.FC<
                             onClick={() => {
                               setApplySection('AL');
                               setSelectedAlType(al.code);
+                              setAlProofFile(null);
+                              setAlProofDataUrl('');
                               setLeaveError('');
                               setApplyModalOpen(true);
                             }}
@@ -2556,7 +2830,7 @@ export const LeaveManagementRestructured: React.FC<
               ).length === 0 ? (
                 <EmptyState
                   title="No Additional Leave (AL) Applications Pending"
-                  description="Maternity, Paternity, Bereavement, Comp Off, and Special Leave requests will appear here."
+                  description="Additional Leaves, Maternity, Paternity, Restricted Holiday, Special Leave, and LWP requests will appear here."
                 />
               ) : (
                 <Table
@@ -2564,6 +2838,7 @@ export const LeaveManagementRestructured: React.FC<
                     'Employee',
                     'AL Category',
                     'Dates & Days',
+                    'Proof',
                     'Reason',
                     'Status',
                     'Actions',
@@ -2582,6 +2857,20 @@ export const LeaveManagementRestructured: React.FC<
                         <td className="px-3 py-2.5 text-xs font-mono">
                           {req.startDate} → {req.endDate} ({req.days}d)
                         </td>
+                        <td className="px-3 py-2.5">
+                          {req.proofDataUrl ? (
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              icon={<Eye className="w-3 h-3" />}
+                              onClick={() => setPreviewLeaveProof(req)}
+                            >
+                              View Proof
+                            </Button>
+                          ) : (
+                            <span className="text-[11px] text-neutral-400">—</span>
+                          )}
+                        </td>
                         <td className="px-3 py-2.5 text-xs text-neutral-600">
                           {req.reason}
                         </td>
@@ -2592,6 +2881,8 @@ export const LeaveManagementRestructured: React.FC<
                                 ? 'success'
                                 : req.status === 'Rejected'
                                 ? 'danger'
+                                : req.status === 'Withdrawn'
+                                ? 'neutral'
                                 : 'warning'
                             }
                           >
@@ -2721,6 +3012,7 @@ export const LeaveManagementRestructured: React.FC<
                   'Leave Deduction',
                   'Status',
                   'Reviewed By',
+                  'Actions',
                 ]}
               >
                 {myWfhRequests.map((w) => (
@@ -2765,6 +3057,8 @@ export const LeaveManagementRestructured: React.FC<
                             ? 'success'
                             : w.status === 'Rejected'
                             ? 'danger'
+                            : w.status === 'Withdrawn'
+                            ? 'neutral'
                             : 'warning'
                         }
                       >
@@ -2772,7 +3066,27 @@ export const LeaveManagementRestructured: React.FC<
                       </Badge>
                     </td>
                     <td className="px-3 py-2.5 text-xs text-neutral-500">
-                      {w.reviewedBy || 'Pending Manager / Admin'}
+                      {w.status === 'Withdrawn'
+                        ? 'Withdrawn by employee'
+                        : w.reviewedBy || 'Pending Manager / Admin'}
+                    </td>
+                    <td className="px-3 py-2.5">
+                      {w.status === 'Pending' ? (
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          icon={<RotateCcw className="w-3 h-3" />}
+                          onClick={() => handleWithdrawWfh(w)}
+                        >
+                          Withdraw
+                        </Button>
+                      ) : w.status === 'Approved' ? (
+                        <span className="text-[11px] text-neutral-400">
+                          Approved (Cannot withdraw)
+                        </span>
+                      ) : (
+                        <span className="text-[11px] text-neutral-400">—</span>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -3339,7 +3653,18 @@ export const LeaveManagementRestructured: React.FC<
                           : '—'}
                       </td>
                       <td className="px-3 py-2.5 text-xs text-neutral-600 max-w-xs">
-                        {req.reason || '—'}
+                        <div>{req.reason || '—'}</div>
+                        {req.proofDataUrl && (
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            icon={<Eye className="w-3 h-3" />}
+                            onClick={() => setPreviewLeaveProof(req)}
+                            className="mt-1"
+                          >
+                            View Proof
+                          </Button>
+                        )}
                       </td>
                       <td className="px-3 py-2.5">
                         {collisions.length > 0 ? (
@@ -3531,8 +3856,10 @@ export const LeaveManagementRestructured: React.FC<
                 'Category',
                 'Date Range & Days',
                 'Reason',
+                ...(activeSection === 'AL' ? ['Proof'] : []),
                 'Status',
                 'Review Details',
+                'Actions',
               ]}
             >
               {myOwnLeaveRequests
@@ -3548,6 +3875,22 @@ export const LeaveManagementRestructured: React.FC<
                     <td className="px-4 py-3 text-xs text-neutral-600">
                       {req.reason}
                     </td>
+                    {activeSection === 'AL' && (
+                      <td className="px-4 py-3">
+                        {req.proofDataUrl ? (
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            icon={<Eye className="w-3 h-3" />}
+                            onClick={() => setPreviewLeaveProof(req)}
+                          >
+                            View Proof
+                          </Button>
+                        ) : (
+                          <span className="text-[11px] text-neutral-400">—</span>
+                        )}
+                      </td>
+                    )}
                     <td className="px-4 py-3">
                       <Badge
                         variant={
@@ -3555,6 +3898,8 @@ export const LeaveManagementRestructured: React.FC<
                             ? 'success'
                             : req.status === 'Rejected'
                             ? 'danger'
+                            : req.status === 'Withdrawn'
+                            ? 'neutral'
                             : 'warning'
                         }
                       >
@@ -3564,7 +3909,27 @@ export const LeaveManagementRestructured: React.FC<
                     <td className="px-4 py-3 text-xs text-neutral-500">
                       {req.status === 'Pending'
                         ? 'Pending Manager / Admin Approval'
+                        : req.status === 'Withdrawn'
+                        ? 'Withdrawn by you'
                         : `Reviewed by ${req.reviewedBy || 'Manager'}`}
+                    </td>
+                    <td className="px-4 py-3">
+                      {req.status === 'Pending' ? (
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          icon={<RotateCcw className="w-3 h-3" />}
+                          onClick={() => handleWithdrawLeave(req)}
+                        >
+                          Withdraw
+                        </Button>
+                      ) : req.status === 'Approved' ? (
+                        <span className="text-[11px] text-neutral-400">
+                          Approved (Cannot withdraw)
+                        </span>
+                      ) : (
+                        <span className="text-[11px] text-neutral-400">—</span>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -3602,26 +3967,66 @@ export const LeaveManagementRestructured: React.FC<
           )}
 
           {applySection === 'AL' && (
-            <div>
-              <label className="block text-xs font-bold text-neutral-700 mb-1">
-                Additional Leave (AL) Type *
-              </label>
-              <select
-                value={selectedAlType}
-                onChange={(e) => setSelectedAlType(e.target.value)}
-                className="w-full px-3 py-2 text-xs font-bold border border-neutral-300 rounded-lg bg-white"
-              >
-                {alTypes
-                  .filter((a) => a.isActive)
-                  .map((al) => {
-                    const info = getAlTypeBalanceInfo(currentEmployee.id, al);
-                    return (
-                      <option key={al.id} value={al.code}>
-                        {al.name} ({info.available} day(s) available)
-                      </option>
-                    );
-                  })}
-              </select>
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-bold text-neutral-700 mb-1">
+                  Additional Leave (AL) Type *
+                </label>
+                <select
+                  value={selectedAlType}
+                  onChange={(e) => setSelectedAlType(e.target.value)}
+                  className="w-full px-3 py-2 text-xs font-bold border border-neutral-300 rounded-lg bg-white"
+                >
+                  <option value="Additional Leaves">
+                    Additional Leaves ({Math.max(0, myAlCarryForwardSummary.additionalLeaves)} day(s) available)
+                  </option>
+                  {alTypes
+                    .filter((a) => a.isActive)
+                    .map((al) => {
+                      const info = getAlTypeBalanceInfo(currentEmployee.id, al);
+                      return (
+                        <option key={al.id} value={al.code}>
+                          {al.name} ({info.available} day(s) available)
+                        </option>
+                      );
+                    })}
+                </select>
+              </div>
+
+              {/* Compulsory Proof Screenshot Attachment (same pattern as WFH) */}
+              <div>
+                <label className="block text-xs font-bold text-neutral-700 mb-1">
+                  Proof Screenshot / Document *{' '}
+                  <span className="text-rose-600 font-semibold">(Compulsory)</span>
+                </label>
+                <input
+                  type="file"
+                  required
+                  accept="image/*,.png,.jpg,.jpeg,.webp,.pdf"
+                  onChange={handleAlProofFileSelect}
+                  className="w-full text-xs border border-neutral-300 rounded-lg p-2 bg-neutral-50"
+                />
+                <p className="text-[11px] text-neutral-500 mt-1">
+                  Attach a screenshot or supporting proof for your Additional Leave request (PNG, JPG, JPEG, WEBP, or PDF — max 5 MB).
+                </p>
+                {alProofFile && alProofDataUrl && (
+                  <div className="mt-2 p-2 rounded-lg bg-emerald-50 border border-emerald-200 flex items-center gap-3">
+                    {alProofFile.type.startsWith('image/') && (
+                      <img
+                        src={alProofDataUrl}
+                        alt="Proof preview"
+                        className="w-12 h-12 object-cover rounded border border-emerald-300 shrink-0"
+                      />
+                    )}
+                    <div className="text-xs text-emerald-900 min-w-0">
+                      <div className="font-bold truncate">{alProofFile.name}</div>
+                      <div className="text-[11px] text-emerald-700">
+                        {Math.max(1, Math.round(alProofFile.size / 1024))} KB • Attached
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
@@ -3885,6 +4290,59 @@ export const LeaveManagementRestructured: React.FC<
         )}
       </Modal>
 
+      {/* MODAL: Preview Additional Leave Proof Screenshot */}
+      <Modal
+        isOpen={Boolean(previewLeaveProof)}
+        onClose={() => setPreviewLeaveProof(null)}
+        size="lg"
+        title="Additional Leave — Proof Attachment"
+        subtitle={
+          previewLeaveProof
+            ? `${previewLeaveProof.employeeName} • ${previewLeaveProof.leaveType} • ${previewLeaveProof.startDate} to ${previewLeaveProof.endDate} (${previewLeaveProof.days}d)`
+            : ''
+        }
+      >
+        {previewLeaveProof && (
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-2 text-xs bg-neutral-50 border border-neutral-200 rounded-lg px-3 py-2">
+              <span className="font-semibold text-neutral-700 truncate">
+                {previewLeaveProof.proofFileName || 'proof_attachment'}
+                {previewLeaveProof.proofFileSizeKb
+                  ? ` (${previewLeaveProof.proofFileSizeKb} KB)`
+                  : ''}
+              </span>
+              {previewLeaveProof.proofDataUrl && (
+                <a
+                  href={previewLeaveProof.proofDataUrl}
+                  download={
+                    previewLeaveProof.proofFileName ||
+                    `Proof_${previewLeaveProof.employeeName}.png`
+                  }
+                  className="inline-flex items-center gap-1 font-bold text-emerald-700 hover:underline shrink-0"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Download</span>
+                </a>
+              )}
+            </div>
+            {previewLeaveProof.proofDataUrl?.startsWith('data:image/') ? (
+              <div className="border border-neutral-200 rounded-lg overflow-hidden bg-neutral-100 flex items-center justify-center max-h-[65vh]">
+                <img
+                  src={previewLeaveProof.proofDataUrl}
+                  alt="Additional Leave proof"
+                  className="max-h-[65vh] w-auto object-contain"
+                />
+              </div>
+            ) : previewLeaveProof.proofDataUrl ? (
+              <div className="p-4 text-xs text-neutral-600 bg-neutral-50 border border-neutral-200 rounded-lg">
+                This attachment is a non-image file (e.g., PDF). Click the{' '}
+                <strong>Download</strong> button above to view it.
+              </div>
+            ) : null}
+          </div>
+        )}
+      </Modal>
+
       {/* MODAL: Admin Configure Additional Leave Type (AL) */}
       <Modal
         isOpen={alConfigModalOpen}
@@ -3908,7 +4366,7 @@ export const LeaveManagementRestructured: React.FC<
                 required
                 value={alCodeInput}
                 onChange={(e) => setAlCodeInput(e.target.value)}
-                placeholder="e.g. Bereavement / Sabbatical"
+                placeholder="e.g. Sabbatical / Study Leave"
                 className="w-full px-3 py-2 text-xs font-mono border border-neutral-300 rounded-lg"
               />
             </div>
@@ -3937,7 +4395,7 @@ export const LeaveManagementRestructured: React.FC<
               required
               value={alNameInput}
               onChange={(e) => setAlNameInput(e.target.value)}
-              placeholder="e.g. Bereavement Leave"
+              placeholder="e.g. Sabbatical Leave"
               className="w-full px-3 py-2 text-xs border border-neutral-300 rounded-lg"
             />
           </div>

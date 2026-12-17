@@ -324,7 +324,6 @@ export const ShowUpModule: React.FC<{
     'Optional',
     'Maternity',
     'Paternity',
-    'Comp Off',
     'LWP',
   ];
 
@@ -340,19 +339,15 @@ export const ShowUpModule: React.FC<{
       case 'EL':
         return pol.elQuotaPerYear ?? 12;
       case 'Optional':
-        return pol.optionalHolidaysPerYear ?? 3;
+        return pol.optionalHolidaysPerYear ?? 4;
       case 'Maternity':
         return pol.maternityQuotaDays ?? 180;
       case 'Paternity':
         return pol.paternityQuotaDays ?? 15;
-      case 'Comp Off':
-        return pol.compOffQuotaDays ?? 2;
       case 'LWP':
-        return pol.lwpQuotaDays ?? 365;
+        return pol.lwpQuotaDays ?? 90;
       case 'CSL':
         return pol.slQuotaPerYear ?? 12;
-      case 'Bereavement':
-        return 5;
       default:
         return 12;
     }
@@ -2620,7 +2615,7 @@ export const ShowUpModule: React.FC<{
                   <input
                     type="number"
                     min={0}
-                    value={policy.optionalHolidaysPerYear ?? 3}
+                    value={policy.optionalHolidaysPerYear ?? 4}
                     onChange={(e) =>
                       setPolicy({
                         ...policy,
@@ -2781,7 +2776,7 @@ export const ShowUpModule: React.FC<{
                   <input
                     type="number"
                     min={0}
-                    value={policy.lwpQuotaDays ?? 365}
+                    value={policy.lwpQuotaDays ?? 90}
                     onChange={(e) =>
                       setPolicy({
                         ...policy,
@@ -2791,7 +2786,7 @@ export const ShowUpModule: React.FC<{
                     className="w-full px-3.5 py-2.5 text-sm font-mono font-semibold text-neutral-900 border border-neutral-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-primary-500"
                   />
                   <p className="mt-2 text-xs text-neutral-400">
-                    {policy.lwpQuotaDays ?? 365} days unpaid leave cap
+                    {policy.lwpQuotaDays ?? 90} days unpaid leave cap
                   </p>
                 </div>
               </div>
