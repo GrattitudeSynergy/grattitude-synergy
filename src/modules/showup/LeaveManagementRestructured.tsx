@@ -2166,7 +2166,7 @@ export const LeaveManagementRestructured: React.FC<
               </Button>
             }
           >
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 mb-4">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7 gap-3 mb-4">
               <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl">
                 <div className="text-[11px] font-bold text-emerald-800">
                   Available CSL Balance
@@ -2210,9 +2210,20 @@ export const LeaveManagementRestructured: React.FC<
                   3 Late Marks = 0.5 CSL
                 </div>
               </div>
+              <div className="p-3 bg-orange-50 border border-orange-200 rounded-xl">
+                <div className="text-[11px] font-bold text-orange-800">
+                  CSL Pending Deduction
+                </div>
+                <div className="text-xl font-extrabold font-mono text-orange-900 mt-1">
+                  {myLeaveSummary.csl.pendingLateMarkDeductions ?? 0} d
+                </div>
+                <div className="text-[10px] text-orange-700">
+                  Awaiting approval (not deducted)
+                </div>
+              </div>
               <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl">
                 <div className="text-[11px] font-bold text-rose-800">
-                  Late-Mark CSL Deducted
+                  CSL Deducted (Approved)
                 </div>
                 <div className="text-xl font-extrabold font-mono text-rose-900 mt-1">
                   -{myLeaveSummary.csl.lateMarkDeductions} d

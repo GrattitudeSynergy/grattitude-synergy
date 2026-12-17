@@ -561,7 +561,9 @@ export interface ShowupLeaveBalance {
   cslOpeningBalance?: number;
   cslMonthlyCredits?: number;
   cslUsed?: number;
-  cslLateDeductions?: number;
+  cslLateDeductions?: number; // Total approved CSL deducted for late marks
+  cslPendingDeduction?: number; // Calculated CSL pending Manager/Admin approval (NOT deducted yet)
+  cslApprovedDeductions?: number; // Explicit approved & deducted CSL total
   cslLapsedAtYearEnd?: number;
   cslAvailable?: number;
   // Monthly accrual & year-end tracking flags
@@ -572,6 +574,35 @@ export interface ShowupLeaveBalance {
   lateLeaveDeducted: number;
   transactions?: LeaveTransactionEntry[];
   updatedAt: string;
+}
+
+export interface CslDeductionAuditEntry {
+  id: string;
+  employeeId: string;
+  employeeName: string;
+  employeeEcode?: string;
+  eventType:
+    | 'LATE_MARK_RECORDED'
+    | 'DEDUCTION_APPROVED'
+    | 'REGULARIZATION_RECALCULATED'
+    | 'DEDUCTION_REVERSED';
+  eventDate: string; // YYYY-MM-DD
+  details: string;
+  previousLateMarks: number;
+  updatedLateMarks: number;
+  calculatedCsl: number;
+  previousApprovedCsl: number;
+  updatedApprovedCsl: number;
+  previousPendingCsl: number;
+  updatedPendingCsl: number;
+  cslDelta: number; // positive = deducted, negative = reversed
+  approvalStatus: 'Pending Approval' | 'Approved' | 'Reversed' | 'Adjusted';
+  approverName?: string;
+  approvedAt?: string;
+  regularizationId?: string;
+  regularizationDate?: string;
+  regularizationStatus?: 'Approved' | 'Rejected' | 'Pending';
+  createdAt: string;
 }
 
 export interface ShowupLeaveRequest {

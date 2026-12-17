@@ -409,8 +409,22 @@ export const PolicyEngine = {
     const cslMonthlyCredits = 0;
 
     const lateMarksCount = balanceDoc?.lateMarksCount || 0;
-    const cslLateDeductions =
+    const calculatedLateMarkDeductions =
       Math.floor(lateMarksCount / 3) * 0.5;
+    // CRITICAL: Only Manager/Admin-APPROVED deductions reduce CSL balance.
+    // Pending deductions are displayed separately and NEVER deducted automatically.
+    const approvedLateMarkDeductions = Math.max(
+      0,
+      balanceDoc?.cslApprovedDeductions ?? balanceDoc?.lateLeaveDeducted ?? 0
+    );
+    const pendingLateMarkDeductions = Math.max(
+      0,
+      Math.round(
+        (balanceDoc?.cslPendingDeduction ??
+          Math.max(0, calculatedLateMarkDeductions - approvedLateMarkDeductions)) *
+          100
+      ) / 100
+    );
     const cslLapsed = balanceDoc?.cslLapsedAtYearEnd ?? 0;
 
     const cslTotalEntitled =
@@ -418,7 +432,10 @@ export const PolicyEngine = {
     const cslAvailable = Math.max(
       0,
       Math.round(
-        (cslTotalEntitled - cslUsedFromRequests - cslLateDeductions - cslLapsed) *
+        (cslTotalEntitled -
+          cslUsedFromRequests -
+          approvedLateMarkDeductions -
+          cslLapsed) *
           100
       ) / 100
     );
@@ -439,7 +456,9 @@ export const PolicyEngine = {
         monthlyCredits: cslMonthlyCredits,
         used: cslUsedFromRequests,
         lateMarksCount,
-        lateMarkDeductions: cslLateDeductions,
+        lateMarkDeductions: approvedLateMarkDeductions,
+        pendingLateMarkDeductions,
+        calculatedLateMarkDeductions,
         lapsed: cslLapsed,
         available: cslAvailable,
       },

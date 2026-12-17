@@ -33,6 +33,7 @@ import type {
   NormalizedLocationStatus,
   AttendanceDeviceInfo,
   OfficeLocationConfig,
+  CslDeductionAuditEntry,
 } from '../../core/types';
 
 const GEO_PERMISSION_STORAGE_KEY = 'gs_hrms_geo_permission_state_v1';
@@ -447,19 +448,20 @@ export const PunchWidget: React.FC<{
       await FirestoreEngine.setDocument('showup_attendance', recordId, newRecord);
       lastPunchCompletedAtRef.current = Date.now();
 
-      // If first punch of the day is late, increment lateMarksCount & apply 3-late-marks = 0.5 CSL deduction rule
+      // If first punch of the day is late, increment lateMarksCount & calculate PENDING CSL deduction.
+      // CRITICAL: CSL is NEVER deducted automatically — it requires Manager/Admin approval first.
       if (isFirstPunch && isLate) {
         const prevLateMarks = leaveBalance?.lateMarksCount || 0;
         const currentLateMarks = prevLateMarks + 1;
-        const prevDeduction = PolicyEngine.calculateLateLeaveDeduction(
+        const prevCalculated = PolicyEngine.calculateLateLeaveDeduction(
           prevLateMarks,
           policy
         );
-        const totalDeduction = PolicyEngine.calculateLateLeaveDeduction(
+        const calculatedTotal = PolicyEngine.calculateLateLeaveDeduction(
           currentLateMarks,
           policy
         );
-        const isThirdLateMarkTriggered = totalDeduction > prevDeduction;
+        const isThresholdReached = calculatedTotal > prevCalculated;
         const monthKey = todayStr.slice(0, 7);
         const nextMonthlyLateMarks = {
           ...(leaveBalance?.monthlyLateMarks || {}),
@@ -480,32 +482,19 @@ export const PunchWidget: React.FC<{
           LWP: policy.lwpQuotaDays ?? 365,
         };
 
-        const currentCslBal =
-          existingBalances.CSL ??
-          leaveBalance?.cslAvailable ??
-          1.0;
-        const nextCslBal = isThirdLateMarkTriggered
-          ? Math.max(0, Math.round((currentCslBal - 0.5) * 100) / 100)
-          : currentCslBal;
-
-        const nextTransactions = [...(leaveBalance?.transactions || [])];
-        if (isThirdLateMarkTriggered) {
-          nextTransactions.unshift({
-            id: `tx_late_csl_${Date.now()}`,
-            employeeId: currentEmployee.id,
-            employeeName: currentEmployee.name,
-            section: 'CSL',
-            leaveType: 'CSL',
-            transactionType: 'LATE_MARK_DEDUCTION',
-            amount: -0.5,
-            balanceAfter: nextCslBal,
-            effectiveDate: todayStr,
-            monthKey,
-            remark: `Automated 0.5 CSL deduction on reaching ${currentLateMarks} late marks (3-late-marks policy).`,
-            createdBy: 'Attendance Policy Engine',
-            createdAt: new Date().toISOString(),
-          });
-        }
+        // Keep actual CSL balance & approved deductions UNCHANGED until Manager/Admin approves
+        const approvedDeducted =
+          leaveBalance?.cslApprovedDeductions ??
+          leaveBalance?.lateLeaveDeducted ??
+          0;
+        const prevPending =
+          leaveBalance?.cslPendingDeduction ??
+          Math.max(0, Math.round((prevCalculated - approvedDeducted) * 100) / 100);
+        const nextPending = Math.max(
+          0,
+          Math.round((calculatedTotal - approvedDeducted) * 100) / 100
+        );
+        const nowIso = new Date().toISOString();
 
         await FirestoreEngine.setDocument(
           'showup_leave_balances',
@@ -514,27 +503,59 @@ export const PunchWidget: React.FC<{
             ...leaveBalance,
             id: currentEmployee.id,
             employeeId: currentEmployee.id,
-            balances: {
-              ...existingBalances,
-              CSL: nextCslBal,
-            },
-            cslAvailable: nextCslBal,
-            cslLateDeductions: totalDeduction,
+            balances: existingBalances,
+            cslApprovedDeductions: approvedDeducted,
+            cslLateDeductions: approvedDeducted,
+            cslPendingDeduction: nextPending,
             lateMarksCount: currentLateMarks,
             monthlyLateMarks: nextMonthlyLateMarks,
-            lateLeaveDeducted: totalDeduction,
-            transactions: nextTransactions,
-            updatedAt: new Date().toISOString(),
+            lateLeaveDeducted: approvedDeducted,
+            updatedAt: nowIso,
           }
         );
+
+        // Record detailed Admin-only CSL & Late-Mark audit log entry
+        const auditEntry: CslDeductionAuditEntry = {
+          id: `csl_log_${Date.now()}`,
+          employeeId: currentEmployee.id,
+          employeeName: currentEmployee.name,
+          employeeEcode: currentEmployee.ecode,
+          eventType: 'LATE_MARK_RECORDED',
+          eventDate: todayStr,
+          details: `Late Check-In at ${new Date(
+            serverTimestamp
+          ).toLocaleTimeString()} (grace cutoff ${formatTime12Hour(
+            effectiveShift.graceCutoff
+          )}). Calculated CSL deduction: ${calculatedTotal} day(s); Pending Manager/Admin approval: ${nextPending} day(s).`,
+          previousLateMarks: prevLateMarks,
+          updatedLateMarks: currentLateMarks,
+          calculatedCsl: calculatedTotal,
+          previousApprovedCsl: approvedDeducted,
+          updatedApprovedCsl: approvedDeducted,
+          previousPendingCsl: prevPending,
+          updatedPendingCsl: nextPending,
+          cslDelta: 0,
+          approvalStatus: nextPending > 0 ? 'Pending Approval' : 'Adjusted',
+          createdAt: nowIso,
+        };
+        await FirestoreEngine.setDocument(
+          'showup_csl_audit_logs',
+          auditEntry.id,
+          auditEntry
+        );
+
         showToast(
           'warning',
-          isThirdLateMarkTriggered
-            ? '3rd Late Mark Reached — 0.5 CSL Deducted'
+          isThresholdReached
+            ? `Late Mark #${currentLateMarks} — ${nextPending} CSL Pending Approval`
             : `Checked In (Late • ${locationStatus})`,
-          isThirdLateMarkTriggered
-            ? `Check-in after ${formatTime12Hour(effectiveShift.graceCutoff)} recorded as Late #${currentLateMarks} (${locationStatus}). 0.5 day automatically deducted from CSL balance.`
-            : `Check-in after ${formatTime12Hour(effectiveShift.graceCutoff)} marked as Late (${currentLateMarks} late mark(s) total) • Location: ${locationStatus}.`
+          isThresholdReached
+            ? `Check-in after ${formatTime12Hour(
+                effectiveShift.graceCutoff
+              )} recorded as Late #${currentLateMarks}. ${nextPending} CSL day(s) calculated as pending deduction — awaiting Manager/Admin approval (not deducted yet).`
+            : `Check-in after ${formatTime12Hour(
+                effectiveShift.graceCutoff
+              )} marked as Late (${currentLateMarks} late mark(s) total) • Location: ${locationStatus}.`
         );
       } else if (locationStatus === 'Location Unavailable') {
         showToast(
@@ -764,14 +785,39 @@ export const PunchWidget: React.FC<{
               <strong className="text-amber-700">
                 {leaveBalance?.lateMarksCount || 0}
               </strong>{' '}
-              (Every 3 late marks = 0.5 CSL deduction)
+              (Every 3 late marks = 0.5 CSL, requires approval)
             </span>
-            <span>
-              CSL Deducted:{' '}
-              <strong className="text-rose-700">
-                {leaveBalance?.lateLeaveDeducted || 0} day(s)
-              </strong>
-            </span>
+            <div className="flex flex-wrap items-center gap-3">
+              <span>
+                CSL Pending Deduction:{' '}
+                <strong className="text-amber-700">
+                  {Math.max(
+                    0,
+                    leaveBalance?.cslPendingDeduction ??
+                      Math.round(
+                        (PolicyEngine.calculateLateLeaveDeduction(
+                          leaveBalance?.lateMarksCount || 0,
+                          policy
+                        ) -
+                          (leaveBalance?.cslApprovedDeductions ??
+                            leaveBalance?.lateLeaveDeducted ??
+                            0)) *
+                          100
+                      ) / 100
+                  )}{' '}
+                  day(s)
+                </strong>
+              </span>
+              <span>
+                CSL Deducted (Approved):{' '}
+                <strong className="text-rose-700">
+                  {leaveBalance?.cslApprovedDeductions ??
+                    leaveBalance?.lateLeaveDeducted ??
+                    0}{' '}
+                  day(s)
+                </strong>
+              </span>
+            </div>
           </div>
         </div>
 

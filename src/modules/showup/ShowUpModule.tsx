@@ -19,6 +19,10 @@ import {
   Cake,
   LogOut,
   FileText,
+  ShieldCheck,
+  History,
+  RotateCcw,
+  X,
 } from 'lucide-react';
 import {
   Card,
@@ -66,6 +70,8 @@ import type {
   CompensationLockConfig,
   GrattitudeAccountsAccessConfig,
   LeaveType,
+  LeaveTransactionEntry,
+  CslDeductionAuditEntry,
 } from '../../core/types';
 
 export const ShowUpModule: React.FC<{
@@ -154,6 +160,27 @@ export const ShowUpModule: React.FC<{
   const [holidayDate, setHolidayDate] = useState('');
   const [holidayName, setHolidayName] = useState('');
 
+  // CSL Deduction Approval & Admin Audit Log
+  const [cslAuditLogs, setCslAuditLogs] = useState<CslDeductionAuditEntry[]>(
+    []
+  );
+  const [cslAuditEmpFilter, setCslAuditEmpFilter] = useState<string>('ALL');
+  const [approvingCslEmpId, setApprovingCslEmpId] = useState<string | null>(
+    null
+  );
+  const [lastCslImpactBanner, setLastCslImpactBanner] = useState<{
+    employeeName: string;
+    date: string;
+    prevLateMarks: number;
+    updatedLateMarks: number;
+    prevApprovedCsl: number;
+    updatedApprovedCsl: number;
+    prevPendingCsl: number;
+    updatedPendingCsl: number;
+    reversalAmount: number;
+    pendingDelta: number;
+  } | null>(null);
+
   useEffect(() => {
     const u1 = FirestoreEngine.subscribeCollection<Employee>(
       'employees',
@@ -214,6 +241,15 @@ export const ShowUpModule: React.FC<{
         }
       }
     );
+    const u13 = FirestoreEngine.subscribeCollection<CslDeductionAuditEntry>(
+      'showup_csl_audit_logs',
+      (items) => {
+        const sorted = [...items].sort((a, b) =>
+          (b.createdAt || '').localeCompare(a.createdAt || '')
+        );
+        setCslAuditLogs(sorted);
+      }
+    );
     return () => {
       u1();
       u2();
@@ -227,6 +263,7 @@ export const ShowUpModule: React.FC<{
       u10();
       u11();
       u12();
+      u13();
     };
   }, []);
 
@@ -546,6 +583,7 @@ export const ShowUpModule: React.FC<{
     }
 
     const reviewedAtIso = new Date().toISOString();
+    let cslNotificationSuffix = '';
 
     await FirestoreEngine.updateDocument<ShowupRegularization>(
       'showup_regularizations',
@@ -740,12 +778,198 @@ export const ShowUpModule: React.FC<{
       } -> Approved Correction: ${reg.requestedPunchIn}–${
         reg.requestedPunchOut
       } (${totalHours}h) by ${currentEmployee.name}. Original GPS & timestamps preserved.`;
+
+      // Recalculate late marks and CSL deduction if regularization changed late status
+      const wasLate = Boolean(
+        existingAtt?.isLate ||
+          (!existingAtt?.regularization &&
+            (existingAtt?.status === 'Late' ||
+              existingAtt?.originalStatus === 'Late'))
+      );
+
+      if (wasLate !== isLate) {
+        const targetBalId = targetEmp?.id || reg.employeeId;
+        const empBal =
+          (await FirestoreEngine.getDocument<ShowupLeaveBalance>(
+            'showup_leave_balances',
+            targetBalId
+          )) ||
+          leaveBalances.find((b) => {
+            const bNorm = PermissionsService.normalizeEmpId(b.employeeId || b.id);
+            const tIdNorm = PermissionsService.normalizeEmpId(targetEmp?.id || reg.employeeId);
+            const tEcNorm = PermissionsService.normalizeEmpId(targetEmp?.ecode);
+            return bNorm !== '' && (bNorm === tIdNorm || bNorm === tEcNorm);
+          }) ||
+          null;
+
+        if (empBal) {
+          const prevLateMarks = empBal.lateMarksCount || 0;
+          const updatedLateMarks =
+            wasLate && !isLate
+              ? Math.max(0, prevLateMarks - 1)
+              : prevLateMarks + 1;
+
+          if (updatedLateMarks !== prevLateMarks) {
+            const prevCalculated = PolicyEngine.calculateLateLeaveDeduction(
+              prevLateMarks,
+              policy
+            );
+            const prevApproved = Math.max(
+              0,
+              empBal.cslApprovedDeductions ?? empBal.lateLeaveDeducted ?? 0
+            );
+            const prevPending = Math.max(
+              0,
+              Math.round(
+                (empBal.cslPendingDeduction ??
+                  Math.max(0, prevCalculated - prevApproved)) *
+                  100
+              ) / 100
+            );
+
+            const newCalculated = PolicyEngine.calculateLateLeaveDeduction(
+              updatedLateMarks,
+              policy
+            );
+            let newApproved = prevApproved;
+            let newPending = 0;
+            let reversalAmount = 0;
+
+            const currentCslBal =
+              empBal.balances?.CSL ?? empBal.cslAvailable ?? 0;
+            let updatedCslBal = currentCslBal;
+            const updatedTransactions: LeaveTransactionEntry[] = [
+              ...(empBal.transactions || []),
+            ];
+
+            if (newCalculated < prevApproved) {
+              reversalAmount =
+                Math.round((prevApproved - newCalculated) * 100) / 100;
+              newApproved = newCalculated;
+              newPending = 0;
+              updatedCslBal =
+                Math.round((currentCslBal + reversalAmount) * 100) / 100;
+              updatedTransactions.push({
+                id: `tx_csl_rev_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                employeeId: empBal.employeeId,
+                employeeName: targetEmp?.name || reg.employeeName,
+                section: 'CSL',
+                leaveType: 'CSL',
+                transactionType: 'ADMIN_ADJUSTMENT',
+                amount: reversalAmount,
+                balanceAfter: updatedCslBal,
+                effectiveDate: reg.date,
+                remark: `CSL deduction reversed (+${reversalAmount} d) after approved regularization on ${reg.date} (Late marks: ${prevLateMarks} → ${updatedLateMarks}).`,
+                createdBy: currentEmployee.name,
+                createdAt: reviewedAtIso,
+              });
+            } else {
+              newPending = Math.max(
+                0,
+                Math.round((newCalculated - newApproved) * 100) / 100
+              );
+            }
+
+            const monthKey = reg.date.slice(0, 7);
+            const updatedMonthlyLateMarks = {
+              ...(empBal.monthlyLateMarks || {}),
+            };
+            const prevMonthCount = updatedMonthlyLateMarks[monthKey] || 0;
+            updatedMonthlyLateMarks[monthKey] =
+              wasLate && !isLate
+                ? Math.max(0, prevMonthCount - 1)
+                : prevMonthCount + 1;
+
+            const updatedBalDoc: ShowupLeaveBalance = {
+              ...empBal,
+              balances: {
+                ...(empBal.balances || {}),
+                CSL: updatedCslBal,
+              },
+              cslAvailable: updatedCslBal,
+              lateMarksCount: updatedLateMarks,
+              monthlyLateMarks: updatedMonthlyLateMarks,
+              cslApprovedDeductions: newApproved,
+              lateLeaveDeducted: newApproved,
+              cslLateDeductions: newApproved,
+              cslPendingDeduction: newPending,
+              transactions: updatedTransactions,
+              updatedAt: reviewedAtIso,
+            };
+
+            await FirestoreEngine.setDocument(
+              'showup_leave_balances',
+              empBal.id,
+              updatedBalDoc
+            );
+
+            const pendingDelta =
+              Math.round((newPending - prevPending) * 100) / 100;
+            const auditEntryId = `csl_audit_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+            const cslAuditEntry: CslDeductionAuditEntry = {
+              id: auditEntryId,
+              employeeId: targetEmp?.id || reg.employeeId,
+              employeeName: targetEmp?.name || reg.employeeName,
+              employeeEcode: targetEmp?.ecode,
+              eventType:
+                reversalAmount > 0
+                  ? 'DEDUCTION_REVERSED'
+                  : 'REGULARIZATION_RECALCULATED',
+              eventDate: reg.date,
+              details:
+                reversalAmount > 0
+                  ? `Regularization on ${reg.date} (${reg.requestedPunchIn}–${reg.requestedPunchOut}) cleared a late mark. Reversed +${reversalAmount} CSL back to balance.`
+                  : `Regularization on ${reg.date} (${reg.requestedPunchIn}–${reg.requestedPunchOut}) updated late marks (${prevLateMarks} → ${updatedLateMarks}). Pending CSL adjusted from ${prevPending} to ${newPending}.`,
+              previousLateMarks: prevLateMarks,
+              updatedLateMarks,
+              calculatedCsl: newCalculated,
+              previousApprovedCsl: prevApproved,
+              updatedApprovedCsl: newApproved,
+              previousPendingCsl: prevPending,
+              updatedPendingCsl: newPending,
+              cslDelta: reversalAmount > 0 ? -reversalAmount : 0,
+              approvalStatus: reversalAmount > 0 ? 'Reversed' : 'Adjusted',
+              approverName: currentEmployee.name,
+              approvedAt: reviewedAtIso,
+              regularizationId: reg.id,
+              regularizationDate: reg.date,
+              regularizationStatus: 'Approved',
+              createdAt: reviewedAtIso,
+            };
+
+            await FirestoreEngine.setDocument(
+              'showup_csl_audit_logs',
+              auditEntryId,
+              cslAuditEntry
+            );
+
+            setLastCslImpactBanner({
+              employeeName: targetEmp?.name || reg.employeeName,
+              date: reg.date,
+              prevLateMarks,
+              updatedLateMarks,
+              prevApprovedCsl: prevApproved,
+              updatedApprovedCsl: newApproved,
+              prevPendingCsl: prevPending,
+              updatedPendingCsl: newPending,
+              reversalAmount,
+              pendingDelta,
+            });
+
+            cslNotificationSuffix =
+              reversalAmount > 0
+                ? ` Late marks updated (${prevLateMarks} → ${updatedLateMarks}) and +${reversalAmount} CSL was credited back to your balance.`
+                : ` Late marks updated (${prevLateMarks} → ${updatedLateMarks}); pending CSL deduction is now ${newPending} d.`;
+            auditDetails += cslNotificationSuffix;
+          }
+        }
+      }
     }
 
     await NotificationService.create({
       recipientId: reg.employeeId,
       title: `Regularization Request ${decision}`,
-      message: `Your attendance regularization for ${reg.date} (${reg.requestedPunchIn}–${reg.requestedPunchOut}) was ${decision.toLowerCase()} by ${currentEmployee.name}.`,
+      message: `Your attendance regularization for ${reg.date} (${reg.requestedPunchIn}–${reg.requestedPunchOut}) was ${decision.toLowerCase()} by ${currentEmployee.name}.${cslNotificationSuffix}`,
       route: '/showup',
       actorName: currentEmployee.name,
     });
@@ -764,6 +988,174 @@ export const ShowUpModule: React.FC<{
         ? `Regularization approved for ${reg.date}. Original GPS & timestamps preserved.`
         : `Regularization request for ${reg.date} rejected. Original attendance untouched.`
     );
+  };
+
+  const handleApproveCslDeduction = async (emp: Employee) => {
+    if (approvingCslEmpId) return;
+    const isDirectReport = directReports.some(
+      (dr) =>
+        PermissionsService.normalizeEmpId(dr.id) ===
+          PermissionsService.normalizeEmpId(emp.id) ||
+        PermissionsService.normalizeEmpId(dr.ecode) ===
+          PermissionsService.normalizeEmpId(emp.ecode)
+    );
+    if (!isAdmin && !isDirectReport) {
+      showToast(
+        'error',
+        'Access Denied',
+        'Only the assigned Reporting Manager or Admin can approve CSL deductions.'
+      );
+      return;
+    }
+
+    setApprovingCslEmpId(emp.id);
+    try {
+      const empIdNorm = PermissionsService.normalizeEmpId(emp.id);
+      const empEcNorm = PermissionsService.normalizeEmpId(emp.ecode);
+      const empBal =
+        (await FirestoreEngine.getDocument<ShowupLeaveBalance>(
+          'showup_leave_balances',
+          emp.id
+        )) ||
+        leaveBalances.find((b) => {
+          const bNorm = PermissionsService.normalizeEmpId(b.employeeId || b.id);
+          return bNorm !== '' && (bNorm === empIdNorm || bNorm === empEcNorm);
+        }) ||
+        null;
+
+      if (!empBal) {
+        showToast(
+          'error',
+          'Balance Not Found',
+          `No leave balance record found for ${emp.name}.`
+        );
+        return;
+      }
+
+      const lateMarks = empBal.lateMarksCount || 0;
+      const calculated = PolicyEngine.calculateLateLeaveDeduction(
+        lateMarks,
+        policy
+      );
+      const prevApproved = Math.max(
+        0,
+        empBal.cslApprovedDeductions ?? empBal.lateLeaveDeducted ?? 0
+      );
+      const pending = Math.max(
+        0,
+        Math.round(
+          (empBal.cslPendingDeduction ?? Math.max(0, calculated - prevApproved)) *
+            100
+        ) / 100
+      );
+
+      if (pending <= 0) {
+        showToast(
+          'info',
+          'Nothing Pending',
+          `${emp.name} has no pending CSL deduction awaiting approval.`
+        );
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      const todayStr = nowIso.slice(0, 10);
+      const newApproved = Math.round((prevApproved + pending) * 100) / 100;
+      const currentCslBal = empBal.balances?.CSL ?? empBal.cslAvailable ?? 0;
+      const newCslBal = Math.max(
+        0,
+        Math.round((currentCslBal - pending) * 100) / 100
+      );
+
+      const newTx: LeaveTransactionEntry = {
+        id: `tx_csl_ded_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        employeeId: empBal.employeeId,
+        employeeName: emp.name,
+        section: 'CSL',
+        leaveType: 'CSL',
+        transactionType: 'LATE_MARK_DEDUCTION',
+        amount: -pending,
+        balanceAfter: newCslBal,
+        effectiveDate: todayStr,
+        remark: `Approved late-mark CSL deduction (-${pending} d for ${lateMarks} late marks). Approved by ${currentEmployee.name}.`,
+        createdBy: currentEmployee.name,
+        createdAt: nowIso,
+      };
+
+      const updatedBalDoc: ShowupLeaveBalance = {
+        ...empBal,
+        balances: {
+          ...(empBal.balances || {}),
+          CSL: newCslBal,
+        },
+        cslAvailable: newCslBal,
+        cslApprovedDeductions: newApproved,
+        lateLeaveDeducted: newApproved,
+        cslLateDeductions: newApproved,
+        cslPendingDeduction: 0,
+        transactions: [...(empBal.transactions || []), newTx],
+        updatedAt: nowIso,
+      };
+
+      await FirestoreEngine.setDocument(
+        'showup_leave_balances',
+        empBal.id,
+        updatedBalDoc
+      );
+
+      const auditEntryId = `csl_audit_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const auditEntry: CslDeductionAuditEntry = {
+        id: auditEntryId,
+        employeeId: emp.id,
+        employeeName: emp.name,
+        employeeEcode: emp.ecode,
+        eventType: 'DEDUCTION_APPROVED',
+        eventDate: todayStr,
+        details: `Approved pending CSL deduction of -${pending} d based on ${lateMarks} recorded late marks (Total approved: ${prevApproved} → ${newApproved} d).`,
+        previousLateMarks: lateMarks,
+        updatedLateMarks: lateMarks,
+        calculatedCsl: calculated,
+        previousApprovedCsl: prevApproved,
+        updatedApprovedCsl: newApproved,
+        previousPendingCsl: pending,
+        updatedPendingCsl: 0,
+        cslDelta: pending,
+        approvalStatus: 'Approved',
+        approverName: currentEmployee.name,
+        approvedAt: nowIso,
+        createdAt: nowIso,
+      };
+
+      await FirestoreEngine.setDocument(
+        'showup_csl_audit_logs',
+        auditEntryId,
+        auditEntry
+      );
+
+      await NotificationService.create({
+        recipientId: emp.id,
+        title: 'CSL Late-Mark Deduction Approved',
+        message: `Your pending late-mark CSL deduction of ${pending} day(s) (for ${lateMarks} late marks) was approved by ${currentEmployee.name}. Updated CSL balance: ${newCslBal} d.`,
+        route: '/showup',
+        actorName: currentEmployee.name,
+      });
+
+      await AuditService.log({
+        action: 'CSL_DEDUCTION_APPROVED',
+        actor: currentEmployee,
+        targetId: emp.id,
+        targetType: 'ShowupLeaveBalance',
+        details: `Approved CSL deduction of -${pending} d for ${emp.name} (${emp.ecode}). Late marks: ${lateMarks}. Approved total: ${prevApproved} → ${newApproved} d. CSL balance: ${currentCslBal} → ${newCslBal} d.`,
+      });
+
+      showToast(
+        'success',
+        'CSL Deduction Approved',
+        `Deducted ${pending} CSL from ${emp.name}. Remaining CSL: ${newCslBal} d.`
+      );
+    } finally {
+      setApprovingCslEmpId(null);
+    }
   };
 
   const handleSaveSalaryStructure = async (e: React.FormEvent) => {
@@ -1013,13 +1405,13 @@ export const ShowUpModule: React.FC<{
           : []),
       ]
     : [
+    {
+      id: 'who-is-in-office',
+      label: 'Who is in Office',
+      icon: <Users className="w-3.5 h-3.5" />,
+    },
     ...(isAdmin
       ? [
-          {
-            id: 'who-is-in-office',
-            label: 'Who is in Office',
-            icon: <Users className="w-3.5 h-3.5" />,
-          },
           {
             id: 'employee-monitoring',
             label: 'Employee Monitoring',
@@ -1143,8 +1535,8 @@ export const ShowUpModule: React.FC<{
         onChange={(id) => setActiveTab(id as any)}
       />
 
-      {/* TAB 0: WHO IS IN OFFICE (ADMIN DASHBOARD) */}
-      {activeTab === 'who-is-in-office' && isAdmin && (
+      {/* TAB 0: WHO IS IN OFFICE (VISIBLE TO ALL EMPLOYEES; ADMIN REGISTER REMAINS ADMIN-ONLY) */}
+      {activeTab === 'who-is-in-office' && (
         <div className="space-y-6">
           <WhoIsInOfficeDashboard
             employees={employees}
@@ -1152,13 +1544,16 @@ export const ShowUpModule: React.FC<{
             leaveRequests={leaveRequests}
             holidays={holidays}
             policy={policy}
+            hideGpsLocations={!PermissionsService.canAccessEmployeeGpsLocations(currentEmployee)}
           />
-          <AdminMonthlyAttendanceRegister
-            employees={employees}
-            attendanceRecords={attendance}
-            leaveRequests={leaveRequests}
-            holidays={holidays}
-          />
+          {isAdmin && (
+            <AdminMonthlyAttendanceRegister
+              employees={employees}
+              attendanceRecords={attendance}
+              leaveRequests={leaveRequests}
+              holidays={holidays}
+            />
+          )}
         </div>
       )}
 
@@ -1302,6 +1697,91 @@ export const ShowUpModule: React.FC<{
       {/* TAB 3: REGULARIZATION REQUEST FLOW */}
       {activeTab === 'regularization' && (
         <div className="space-y-5">
+          {/* Before-and-After CSL Deduction Impact Notification Card */}
+          {lastCslImpactBanner && (
+            <div className="p-4 rounded-xl border-2 border-amber-300 bg-amber-50 shadow-sm">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <div className="p-2 rounded-lg bg-amber-100 text-amber-800 shrink-0 mt-0.5">
+                    {lastCslImpactBanner.reversalAmount > 0 ? (
+                      <RotateCcw className="w-5 h-5 text-emerald-700" />
+                    ) : (
+                      <AlertTriangle className="w-5 h-5 text-amber-700" />
+                    )}
+                  </div>
+                  <div>
+                    <div className="text-sm font-bold text-amber-950">
+                      Late-Mark &amp; CSL Deduction Recalculated —{' '}
+                      {lastCslImpactBanner.employeeName} ({lastCslImpactBanner.date})
+                    </div>
+                    <p className="text-xs text-amber-800 mt-0.5">
+                      Approved regularization changed this employee&apos;s late-mark count.
+                      {lastCslImpactBanner.reversalAmount > 0
+                        ? ` +${lastCslImpactBanner.reversalAmount} CSL has been automatically reversed back into their balance.`
+                        : ' Pending CSL deduction has been adjusted accordingly.'}
+                    </p>
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 mt-3">
+                      <div className="bg-white/90 border border-amber-200 rounded-lg px-2.5 py-2">
+                        <div className="text-[10px] font-semibold uppercase text-neutral-500">
+                          Prev Late Marks
+                        </div>
+                        <div className="text-sm font-bold font-mono text-neutral-900">
+                          {lastCslImpactBanner.prevLateMarks}
+                        </div>
+                      </div>
+                      <div className="bg-white/90 border border-amber-200 rounded-lg px-2.5 py-2">
+                        <div className="text-[10px] font-semibold uppercase text-neutral-500">
+                          Updated Late Marks
+                        </div>
+                        <div className="text-sm font-bold font-mono text-emerald-700">
+                          {lastCslImpactBanner.updatedLateMarks}
+                        </div>
+                      </div>
+                      <div className="bg-white/90 border border-amber-200 rounded-lg px-2.5 py-2">
+                        <div className="text-[10px] font-semibold uppercase text-neutral-500">
+                          Approved CSL (Prev → New)
+                        </div>
+                        <div className="text-sm font-bold font-mono text-neutral-900">
+                          {lastCslImpactBanner.prevApprovedCsl} →{' '}
+                          {lastCslImpactBanner.updatedApprovedCsl} d
+                        </div>
+                      </div>
+                      <div className="bg-white/90 border border-amber-200 rounded-lg px-2.5 py-2">
+                        <div className="text-[10px] font-semibold uppercase text-neutral-500">
+                          Pending CSL (Prev → New)
+                        </div>
+                        <div className="text-sm font-bold font-mono text-neutral-900">
+                          {lastCslImpactBanner.prevPendingCsl} →{' '}
+                          {lastCslImpactBanner.updatedPendingCsl} d
+                        </div>
+                      </div>
+                      <div className="bg-white/90 border border-emerald-200 rounded-lg px-2.5 py-2">
+                        <div className="text-[10px] font-semibold uppercase text-neutral-500">
+                          CSL Difference
+                        </div>
+                        <div className="text-sm font-bold font-mono text-emerald-700">
+                          {lastCslImpactBanner.reversalAmount > 0
+                            ? `+${lastCslImpactBanner.reversalAmount} d reversed`
+                            : lastCslImpactBanner.pendingDelta === 0
+                            ? '0 d change'
+                            : `${lastCslImpactBanner.pendingDelta > 0 ? '+' : ''}${lastCslImpactBanner.pendingDelta} d pending`}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setLastCslImpactBanner(null)}
+                  className="p-1 rounded-md text-amber-700 hover:bg-amber-100"
+                  aria-label="Dismiss notification"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Manager & Admin Regularization Approval Queue (Strictly visible ONLY to Reporting Manager & Admin) */}
           {canAccessManagerApprovalQueue && (
             <Card
@@ -1462,6 +1942,271 @@ export const ShowUpModule: React.FC<{
               </Table>
             )}
           </Card>
+
+          {/* Manager & Admin CSL Deduction Approval Queue */}
+          {canAccessManagerApprovalQueue && (() => {
+            const scopedEmployees = isAdmin ? employees : directReports;
+            const cslRows = scopedEmployees
+              .map((emp) => {
+                const empIdNorm = PermissionsService.normalizeEmpId(emp.id);
+                const empEcNorm = PermissionsService.normalizeEmpId(emp.ecode);
+                const bal = leaveBalances.find((b) => {
+                  const bNorm = PermissionsService.normalizeEmpId(
+                    b.employeeId || b.id
+                  );
+                  return (
+                    bNorm !== '' &&
+                    (bNorm === empIdNorm || bNorm === empEcNorm)
+                  );
+                });
+                const lateMarks = bal?.lateMarksCount || 0;
+                const calculated = PolicyEngine.calculateLateLeaveDeduction(
+                  lateMarks,
+                  policy
+                );
+                const approved = Math.max(
+                  0,
+                  bal?.cslApprovedDeductions ?? bal?.lateLeaveDeducted ?? 0
+                );
+                const pending = Math.max(
+                  0,
+                  Math.round(
+                    (bal?.cslPendingDeduction ??
+                      Math.max(0, calculated - approved)) *
+                      100
+                  ) / 100
+                );
+                const available = bal?.balances?.CSL ?? bal?.cslAvailable ?? 0;
+                return { emp, lateMarks, calculated, approved, pending, available };
+              })
+              .filter((r) => r.lateMarks > 0 || r.pending > 0 || r.approved > 0)
+              .sort((a, b) => b.pending - a.pending || b.lateMarks - a.lateMarks);
+
+            return (
+              <Card
+                title={
+                  isAdmin
+                    ? 'CSL Late-Mark Deduction Approval Queue (Admin View)'
+                    : 'Team CSL Late-Mark Deduction Approvals (Manager View)'
+                }
+                subtitle="CSL is never deducted automatically. Review accumulated late marks (3 late marks = 0.5 CSL) and approve pending deductions to deduct from the employee's balance."
+              >
+                {cslRows.length === 0 ? (
+                  <EmptyState
+                    title="No Late-Mark CSL Deductions"
+                    description="Employees with recorded late marks or pending CSL deductions will appear here for approval."
+                  />
+                ) : (
+                  <Table
+                    headers={[
+                      'Employee',
+                      'Late Marks',
+                      'Calculated CSL',
+                      'Pending Approval',
+                      'Approved & Deducted',
+                      'Available CSL',
+                      'Action',
+                    ]}
+                  >
+                    {cslRows.map((row) => (
+                      <tr key={row.emp.id} className="hover:bg-neutral-50">
+                        <td className="px-4 py-3 text-xs">
+                          <div className="font-bold text-neutral-900">
+                            {row.emp.name}
+                          </div>
+                          <div className="text-[11px] font-mono text-neutral-500">
+                            {row.emp.ecode}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 text-xs font-mono font-bold text-neutral-800">
+                          {row.lateMarks}
+                        </td>
+                        <td className="px-4 py-3 text-xs font-mono text-neutral-700">
+                          {row.calculated} d
+                        </td>
+                        <td className="px-4 py-3">
+                          {row.pending > 0 ? (
+                            <Badge variant="warning">
+                              {row.pending} d pending
+                            </Badge>
+                          ) : (
+                            <span className="text-xs font-mono text-neutral-400">
+                              0 d
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-xs font-mono text-rose-700 font-semibold">
+                          -{row.approved} d
+                        </td>
+                        <td className="px-4 py-3 text-xs font-mono text-emerald-700 font-semibold">
+                          {row.available} d
+                        </td>
+                        <td className="px-4 py-3">
+                          {row.pending > 0 ? (
+                            <Button
+                              size="xs"
+                              variant="danger"
+                              icon={<ShieldCheck className="w-3.5 h-3.5" />}
+                              disabled={approvingCslEmpId === row.emp.id}
+                              onClick={() => handleApproveCslDeduction(row.emp)}
+                            >
+                              {approvingCslEmpId === row.emp.id
+                                ? 'Approving...'
+                                : `Approve Deduction (-${row.pending} CSL)`}
+                            </Button>
+                          ) : (
+                            <Badge variant="success">Up to Date</Badge>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </Table>
+                )}
+              </Card>
+            );
+          })()}
+
+          {/* Admin-Only Employee-wise CSL & Late-Mark Audit Log */}
+          {isAdmin && (() => {
+            const filteredLogs =
+              cslAuditEmpFilter === 'ALL'
+                ? cslAuditLogs
+                : cslAuditLogs.filter(
+                    (log) =>
+                      PermissionsService.normalizeEmpId(log.employeeId) ===
+                        PermissionsService.normalizeEmpId(cslAuditEmpFilter) ||
+                      PermissionsService.normalizeEmpId(log.employeeEcode) ===
+                        PermissionsService.normalizeEmpId(cslAuditEmpFilter)
+                  );
+            const sortedEmps = [...employees].sort((a, b) =>
+              a.name.localeCompare(b.name)
+            );
+            return (
+              <Card
+                title="Employee-wise CSL & Late-Mark Audit Log (Admin Only)"
+                subtitle="Complete immutable history of late marks, calculated/pending CSL deductions, approvals, regularization recalculations, and reversals."
+                action={
+                  <div className="flex items-center gap-2">
+                    <History className="w-4 h-4 text-neutral-400" />
+                    <select
+                      value={cslAuditEmpFilter}
+                      onChange={(e) => setCslAuditEmpFilter(e.target.value)}
+                      className="text-xs border border-neutral-300 rounded-lg px-2.5 py-1.5 bg-white text-neutral-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    >
+                      <option value="ALL">All Employees</option>
+                      {sortedEmps.map((e) => (
+                        <option key={e.id} value={e.id}>
+                          {e.name} ({e.ecode})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                }
+              >
+                {filteredLogs.length === 0 ? (
+                  <EmptyState
+                    title="No CSL Audit Entries Found"
+                    description="Late-mark recordings, CSL deduction approvals, and regularization adjustments will be logged here."
+                  />
+                ) : (
+                  <Table
+                    headers={[
+                      'Date',
+                      'Employee',
+                      'Event',
+                      'Late Marks',
+                      'Calculated',
+                      'Approved CSL',
+                      'Pending CSL',
+                      'Delta / Status',
+                      'Approver & Date',
+                      'Regularisation & Details',
+                    ]}
+                  >
+                    {filteredLogs.map((log) => (
+                      <tr key={log.id} className="hover:bg-neutral-50 align-top">
+                        <td className="px-3 py-2.5 text-xs font-mono whitespace-nowrap">
+                          <div>{log.eventDate}</div>
+                          <div className="text-[10px] text-neutral-400">
+                            {new Date(log.createdAt).toLocaleTimeString([], {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2.5 text-xs whitespace-nowrap">
+                          <div className="font-bold text-neutral-900">
+                            {log.employeeName}
+                          </div>
+                          <div className="text-[10px] font-mono text-neutral-500">
+                            {log.employeeEcode || log.employeeId}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2.5 text-[11px] whitespace-nowrap font-semibold text-neutral-700">
+                          {log.eventType.replace(/_/g, ' ')}
+                        </td>
+                        <td className="px-3 py-2.5 text-xs font-mono whitespace-nowrap">
+                          {log.previousLateMarks} → {log.updatedLateMarks}
+                        </td>
+                        <td className="px-3 py-2.5 text-xs font-mono whitespace-nowrap">
+                          {log.calculatedCsl} d
+                        </td>
+                        <td className="px-3 py-2.5 text-xs font-mono whitespace-nowrap">
+                          {log.previousApprovedCsl} → {log.updatedApprovedCsl} d
+                        </td>
+                        <td className="px-3 py-2.5 text-xs font-mono whitespace-nowrap">
+                          {log.previousPendingCsl} → {log.updatedPendingCsl} d
+                        </td>
+                        <td className="px-3 py-2.5 whitespace-nowrap">
+                          <Badge
+                            variant={
+                              log.approvalStatus === 'Approved'
+                                ? 'danger'
+                                : log.approvalStatus === 'Reversed'
+                                ? 'success'
+                                : log.approvalStatus === 'Adjusted'
+                                ? 'info'
+                                : 'warning'
+                            }
+                          >
+                            {log.approvalStatus}
+                            {log.cslDelta !== 0
+                              ? ` (${log.cslDelta > 0 ? `-${log.cslDelta}` : `+${Math.abs(log.cslDelta)}`} d)`
+                              : ''}
+                          </Badge>
+                        </td>
+                        <td className="px-3 py-2.5 text-xs text-neutral-600 whitespace-nowrap">
+                          {log.approverName ? (
+                            <div>
+                              <div className="font-semibold">
+                                {log.approverName}
+                              </div>
+                              {log.approvedAt && (
+                                <div className="text-[10px] text-neutral-400">
+                                  {new Date(log.approvedAt).toLocaleDateString()}
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="text-neutral-400">—</span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5 text-xs text-neutral-600 max-w-xs">
+                          <div>{log.details}</div>
+                          {log.regularizationDate && (
+                            <div className="text-[10px] font-semibold text-sky-700 mt-0.5">
+                              Reg: {log.regularizationDate} (
+                              {log.regularizationStatus || 'Approved'})
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </Table>
+                )}
+              </Card>
+            );
+          })()}
         </div>
       )}
 
