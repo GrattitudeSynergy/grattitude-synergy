@@ -473,6 +473,79 @@ function mergeAttendanceGpsLocations(existingDoc: any, incomingDoc: any): any {
   };
 }
 
+function canSessionUserViewAttendanceGps(
+  docData: any,
+  employeesMap: Record<string, any>
+): boolean {
+  if (!docData) return false;
+  if (isSessionUserStrictAdmin(employeesMap)) return true;
+
+  const session = getCurrentSessionUser();
+  if (!session || !session.uid) return false;
+
+  const sessionUidNorm = normalizeDbEmpId(session.uid);
+  const sessionEmailLower = (session.email || '').trim().toLowerCase();
+
+  const viewerEmp = Object.values(employeesMap || {}).find((e: any) => {
+    if (!e) return false;
+    return (
+      normalizeDbEmpId(e.id) === sessionUidNorm ||
+      normalizeDbEmpId(e.ecode) === sessionUidNorm ||
+      (sessionEmailLower && (e.email || '').trim().toLowerCase() === sessionEmailLower)
+    );
+  }) as any;
+
+  // CEO can view GPS location & original times across the organization
+  if (viewerEmp?.role === 'CEO') return true;
+
+  const recEmpNorm = normalizeDbEmpId(docData.employeeId);
+  const recEcodeNorm = normalizeDbEmpId(docData.employeeEcode);
+  const viewerIdNorm = normalizeDbEmpId(viewerEmp?.id);
+  const viewerEcodeNorm = normalizeDbEmpId(viewerEmp?.ecode);
+
+  // Employee can view their OWN original time & GPS location
+  if (
+    recEmpNorm &&
+    (recEmpNorm === sessionUidNorm ||
+      recEmpNorm === viewerIdNorm ||
+      (viewerEcodeNorm && recEmpNorm === viewerEcodeNorm))
+  ) {
+    return true;
+  }
+  if (
+    recEcodeNorm &&
+    (recEcodeNorm === sessionUidNorm ||
+      recEcodeNorm === viewerIdNorm ||
+      (viewerEcodeNorm && recEcodeNorm === viewerEcodeNorm))
+  ) {
+    return true;
+  }
+
+  // Manager can view GPS location & original times of their direct reports
+  if (viewerEmp?.role === 'Manager' || viewerEmp?.isManager) {
+    const targetEmp = Object.values(employeesMap || {}).find((e: any) => {
+      if (!e) return false;
+      const eId = normalizeDbEmpId(e.id);
+      const eCode = normalizeDbEmpId(e.ecode);
+      return (
+        (recEmpNorm && (eId === recEmpNorm || eCode === recEmpNorm)) ||
+        (recEcodeNorm && (eId === recEcodeNorm || eCode === recEcodeNorm))
+      );
+    }) as any;
+    const mgrNorm = normalizeDbEmpId(targetEmp?.reportingManagerId);
+    if (
+      mgrNorm &&
+      (mgrNorm === sessionUidNorm ||
+        mgrNorm === viewerIdNorm ||
+        (viewerEcodeNorm && mgrNorm === viewerEcodeNorm))
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 function filterCollectionByDatabaseRLS<T>(
   collectionName: string,
   items: T[]
@@ -486,8 +559,12 @@ function filterCollectionByDatabaseRLS<T>(
   }
   if (collectionName === 'showup_attendance') {
     const employeesMap = readLocalCollection<any>('employees');
-    const isAdminViewer = isSessionUserStrictAdmin(employeesMap);
-    return items.map((item) => sanitizeAttendanceGpsForViewer(item, isAdminViewer) as T);
+    return items.map((item) =>
+      sanitizeAttendanceGpsForViewer(
+        item,
+        canSessionUserViewAttendanceGps(item, employeesMap)
+      ) as T
+    );
   }
   if (collectionName === 'audit_logs') {
     const employeesMap = readLocalCollection<any>('employees');

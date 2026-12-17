@@ -262,7 +262,11 @@ export const PermissionsService = {
    */
   canAccessEmployeeGpsLocations(viewer: Employee | null): boolean {
     if (!viewer) return false;
-    return viewer.role === 'Admin' || viewer.id === 'EMP-001';
+    return (
+      viewer.role === 'Admin' ||
+      viewer.role === 'CEO' ||
+      viewer.id === 'EMP-001'
+    );
   },
 
   /**

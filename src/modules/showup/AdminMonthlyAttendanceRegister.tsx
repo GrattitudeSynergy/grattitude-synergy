@@ -27,6 +27,7 @@ import {
   getRecordNetDurationMs,
 } from './policyEngine';
 import { AttendanceCalendar } from './AttendanceCalendar';
+import { DailyAttendanceDetailsTable } from './DailyAttendanceDetailsTable';
 import {
   exportAllEmployeesAttendancePdf,
   exportSingleEmployeeAttendancePdf,
@@ -820,6 +821,11 @@ export const AdminMonthlyAttendanceRegister: React.FC<
 
             {currentlySelectedEmp && (
               <>
+                <DailyAttendanceDetailsTable
+                  records={selectedEmpAllRecords}
+                  employee={currentlySelectedEmp}
+                />
+
                 <AttendanceCalendar
                   records={selectedEmpAllRecords}
                   holidays={holidays}
@@ -947,6 +953,11 @@ export const AdminMonthlyAttendanceRegister: React.FC<
                     Download {formattedMonthLabel} Attendance PDF (Timestamps &amp; Locations)
                   </Button>
                 </div>
+
+                <DailyAttendanceDetailsTable
+                  records={empAllRecs}
+                  employee={inspectModalEmp}
+                />
 
                 <AttendanceCalendar
                   records={empAllRecs}

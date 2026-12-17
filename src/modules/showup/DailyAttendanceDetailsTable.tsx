@@ -6,9 +6,14 @@ import {
   formatDurationMsToHHMM,
   getRecordNetDurationMs,
 } from './policyEngine';
-import { normalizeLocationStatus } from './locationEngine';
+import { normalizeLocationStatus, formatDistanceLabel } from './locationEngine';
 import { exportSingleEmployeeAttendancePdf } from './attendancePdfExporter';
-import type { Employee, ShowupAttendanceRecord, NormalizedLocationStatus } from '../../core/types';
+import type {
+  Employee,
+  ShowupAttendanceRecord,
+  NormalizedLocationStatus,
+  AttendanceGeoLocation,
+} from '../../core/types';
 
 interface DailyAttendanceDetailsTableProps {
   records: ShowupAttendanceRecord[];
@@ -25,6 +30,30 @@ function formatClockTime(iso?: string): string {
     second: '2-digit',
     hour12: true,
   });
+}
+
+function formatGpsCoords(gps?: AttendanceGeoLocation, distMeters?: number): string {
+  const parts: string[] = [];
+  if (
+    gps &&
+    typeof gps.latitude === 'number' &&
+    typeof gps.longitude === 'number' &&
+    Number.isFinite(gps.latitude) &&
+    Number.isFinite(gps.longitude)
+  ) {
+    parts.push(`${gps.latitude.toFixed(5)}, ${gps.longitude.toFixed(5)}`);
+    if (typeof gps.accuracy === 'number' && gps.accuracy > 0) {
+      parts.push(`±${Math.round(gps.accuracy)}m`);
+    }
+  }
+  const d =
+    typeof distMeters === 'number' && Number.isFinite(distMeters)
+      ? distMeters
+      : gps?.distanceFromOfficeMeters;
+  if (typeof d === 'number' && Number.isFinite(d)) {
+    parts.push(formatDistanceLabel(d));
+  }
+  return parts.join(' • ');
 }
 
 function getLocationBadgeVariant(
@@ -69,11 +98,14 @@ export const DailyAttendanceDetailsTable: React.FC<
       .sort((a, b) => b.date.localeCompare(a.date));
   }, [records, selectedMonth]);
 
-  // Flatten each day's sessions into table rows while keeping day-level total duration
+  // Flatten each day's sessions into table rows.
+  // For regularized days, show the approved FINAL entry AND keep the PREVIOUS (Original) entry visible in the table.
   const sessionRows = useMemo(() => {
     const rows: Array<{
       key: string;
       date: string;
+      rowKind: 'normal' | 'final-regularized' | 'previous-original';
+      regApprovedBy?: string;
       sessionNumber: number;
       totalSessionsForDay: number;
       isFirstRowOfDay: boolean;
@@ -81,7 +113,9 @@ export const DailyAttendanceDetailsTable: React.FC<
       checkOutTime: string;
       isOngoing: boolean;
       checkInLocation: NormalizedLocationStatus;
+      checkInGpsText?: string;
       checkOutLocation?: NormalizedLocationStatus;
+      checkOutGpsText?: string;
       sessionDurationHHMM: string;
       dayTotalDurationHHMM: string;
       dayStatus: string;
@@ -93,6 +127,7 @@ export const DailyAttendanceDetailsTable: React.FC<
       const { sessions } = extractAttendanceSessions(rec.punches, liveTs);
       const dayTotalMs = getRecordNetDurationMs(rec, liveTs);
       const dayTotalHHMM = formatDurationMsToHHMM(dayTotalMs);
+      const hasReg = Boolean(rec.regularization);
 
       if (sessions.length > 0) {
         sessions.forEach((sess, idx) => {
@@ -103,6 +138,13 @@ export const DailyAttendanceDetailsTable: React.FC<
               rec.checkInLocationStatus ||
               rec.locationStatus
           );
+          const inGps =
+            sess.checkInPunch.gpsLocation ||
+            (idx === 0 ? rec.checkInLocation : undefined);
+          const inDist =
+            sess.checkInPunch.distanceFromOfficeMeters ??
+            (idx === 0 ? rec.checkInDistanceFromOfficeMeters : undefined);
+
           const outLoc = sess.checkOutPunch
             ? normalizeLocationStatus(
                 sess.checkOutPunch.locationStatus ||
@@ -111,10 +153,22 @@ export const DailyAttendanceDetailsTable: React.FC<
                   rec.checkOutLocationStatus
               )
             : undefined;
+          const outGps = sess.checkOutPunch
+            ? sess.checkOutPunch.gpsLocation ||
+              (idx === sessions.length - 1 ? rec.checkOutLocation : undefined)
+            : undefined;
+          const outDist = sess.checkOutPunch
+            ? sess.checkOutPunch.distanceFromOfficeMeters ??
+              (idx === sessions.length - 1
+                ? rec.checkOutDistanceFromOfficeMeters
+                : undefined)
+            : undefined;
 
           rows.push({
             key: `${rec.id}_s${sess.sessionNumber}`,
             date: rec.date,
+            rowKind: hasReg ? 'final-regularized' : 'normal',
+            regApprovedBy: rec.regularization?.approvedBy,
             sessionNumber: sess.sessionNumber,
             totalSessionsForDay: sessions.length,
             isFirstRowOfDay: idx === 0,
@@ -126,14 +180,15 @@ export const DailyAttendanceDetailsTable: React.FC<
               : 'Not Checked Out',
             isOngoing: sess.isOngoing,
             checkInLocation: inLoc,
+            checkInGpsText: formatGpsCoords(inGps, inDist),
             checkOutLocation: outLoc,
+            checkOutGpsText: formatGpsCoords(outGps, outDist),
             sessionDurationHHMM: formatDurationMsToHHMM(sess.durationMs),
             dayTotalDurationHHMM: dayTotalHHMM,
             dayStatus: rec.status === 'Absent' ? 'Under-reported' : rec.status,
           });
         });
       } else if (rec.checkInTimestamp || rec.totalHours > 0) {
-        // Legacy / regularized record without punches array
         const inLoc = normalizeLocationStatus(
           rec.checkInLocationStatus || rec.locationStatus
         );
@@ -143,6 +198,8 @@ export const DailyAttendanceDetailsTable: React.FC<
         rows.push({
           key: `${rec.id}_legacy`,
           date: rec.date,
+          rowKind: hasReg ? 'final-regularized' : 'normal',
+          regApprovedBy: rec.regularization?.approvedBy,
           sessionNumber: 1,
           totalSessionsForDay: 1,
           isFirstRowOfDay: true,
@@ -152,10 +209,70 @@ export const DailyAttendanceDetailsTable: React.FC<
             : '—',
           isOngoing: false,
           checkInLocation: inLoc,
+          checkInGpsText: formatGpsCoords(
+            rec.checkInLocation,
+            rec.checkInDistanceFromOfficeMeters
+          ),
           checkOutLocation: outLoc,
+          checkOutGpsText: formatGpsCoords(
+            rec.checkOutLocation,
+            rec.checkOutDistanceFromOfficeMeters
+          ),
           sessionDurationHHMM: dayTotalHHMM,
           dayTotalDurationHHMM: dayTotalHHMM,
           dayStatus: rec.status === 'Absent' ? 'Under-reported' : rec.status,
+        });
+      }
+
+      // If regularized, ALSO show the previous (original) attendance entry right below the final row
+      if (hasReg) {
+        const origPunches = rec.originalPunches || [];
+        const origInPunch = origPunches.find((p) => p.type === 'IN');
+        const origOutPunch = [...origPunches]
+          .reverse()
+          .find((p) => p.type === 'OUT');
+        const origInTs = rec.originalCheckInTimestamp || origInPunch?.timestamp;
+        const origOutTs = rec.originalCheckOutTimestamp || origOutPunch?.timestamp;
+        const origInLoc = normalizeLocationStatus(
+          rec.checkInLocationStatus ||
+            origInPunch?.locationStatus ||
+            rec.locationStatus
+        );
+        const origOutLoc = origOutTs
+          ? normalizeLocationStatus(
+              rec.checkOutLocationStatus || origOutPunch?.locationStatus
+            )
+          : undefined;
+        const origMs =
+          origInTs && origOutTs
+            ? Math.max(0, new Date(origOutTs).getTime() - new Date(origInTs).getTime())
+            : (rec.originalTotalHours ?? 0) * 3600 * 1000;
+
+        rows.push({
+          key: `${rec.id}_original`,
+          date: rec.date,
+          rowKind: 'previous-original',
+          sessionNumber: 1,
+          totalSessionsForDay: 1,
+          isFirstRowOfDay: false,
+          checkInTime: origInTs ? formatClockTime(origInTs) : 'Not recorded',
+          checkOutTime: origOutTs ? formatClockTime(origOutTs) : 'Not recorded',
+          isOngoing: false,
+          checkInLocation: origInLoc,
+          checkInGpsText: formatGpsCoords(
+            rec.checkInLocation || origInPunch?.gpsLocation,
+            rec.checkInDistanceFromOfficeMeters ??
+              origInPunch?.distanceFromOfficeMeters
+          ),
+          checkOutLocation: origOutLoc,
+          checkOutGpsText: formatGpsCoords(
+            rec.checkOutLocation || origOutPunch?.gpsLocation,
+            rec.checkOutDistanceFromOfficeMeters ??
+              origOutPunch?.distanceFromOfficeMeters
+          ),
+          sessionDurationHHMM: origMs > 0 ? formatDurationMsToHHMM(origMs) : '—',
+          dayTotalDurationHHMM: 'Superseded',
+          dayStatus: rec.originalStatus || 'Original',
         });
       }
     }
@@ -224,80 +341,135 @@ export const DailyAttendanceDetailsTable: React.FC<
             'Total Work Duration (Day)',
           ]}
         >
-          {sessionRows.map((row) => (
-            <tr
-              key={row.key}
-              className={`hover:bg-neutral-50 ${
-                row.isFirstRowOfDay ? 'border-t border-neutral-200' : ''
-              }`}
-            >
-              <td className="px-3 py-2.5 text-xs">
-                <div className="font-mono font-bold text-neutral-900">
-                  {row.date}
-                </div>
-                {row.totalSessionsForDay > 1 && (
-                  <span className="inline-block mt-0.5 px-1.5 py-0.5 text-[10px] font-bold rounded bg-sky-50 text-sky-700 border border-sky-200">
-                    Session #{row.sessionNumber} of {row.totalSessionsForDay}
-                  </span>
-                )}
-              </td>
-              <td className="px-3 py-2.5 text-xs font-mono text-emerald-700 font-semibold">
-                {row.checkInTime}
-              </td>
-              <td className="px-3 py-2.5 text-xs font-mono">
-                {row.isOngoing ? (
-                  <Badge variant="success">Active (Clocked In)</Badge>
-                ) : (
-                  <span className="text-neutral-700 font-semibold">
-                    {row.checkOutTime}
-                  </span>
-                )}
-              </td>
-              <td className="px-3 py-2.5 text-xs">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <Badge variant={getLocationBadgeVariant(row.checkInLocation)}>
-                    <MapPin className="w-3 h-3" />
-                    In: {row.checkInLocation}
-                  </Badge>
-                  {row.checkOutLocation && (
-                    <Badge
-                      variant={getLocationBadgeVariant(row.checkOutLocation)}
-                    >
-                      Out: {row.checkOutLocation}
-                    </Badge>
-                  )}
-                </div>
-              </td>
-              <td className="px-3 py-2.5 text-xs font-mono font-bold text-neutral-900">
-                {row.sessionDurationHHMM}
-              </td>
-              <td className="px-3 py-2.5 text-xs font-mono">
-                {row.isFirstRowOfDay ? (
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm font-extrabold text-sky-800">
-                      {row.dayTotalDurationHHMM}
-                    </span>
-                    <Badge
-                      variant={
-                        row.dayStatus === 'Present'
-                          ? 'success'
-                          : row.dayStatus === 'Late' ||
-                            row.dayStatus === 'Half-Day'
-                          ? 'warning'
-                          : 'neutral'
-                      }
-                    >
-                      {row.dayStatus}
-                    </Badge>
+          {sessionRows.map((row) => {
+            const isPrevOrig = row.rowKind === 'previous-original';
+            const isFinalReg = row.rowKind === 'final-regularized';
+            return (
+              <tr
+                key={row.key}
+                className={`${
+                  isPrevOrig
+                    ? 'bg-neutral-50/90 text-neutral-500'
+                    : isFinalReg
+                    ? 'bg-sky-50/30 hover:bg-sky-50/60'
+                    : 'hover:bg-neutral-50'
+                } ${row.isFirstRowOfDay ? 'border-t border-neutral-200' : ''}`}
+              >
+                <td className="px-3 py-2.5 text-xs">
+                  <div
+                    className={`font-mono font-bold ${
+                      isPrevOrig ? 'text-neutral-500' : 'text-neutral-900'
+                    }`}
+                  >
+                    {row.date}
                   </div>
-                ) : (
-                  <span className="text-[11px] text-neutral-400">
-                    Day Total: {row.dayTotalDurationHHMM}
-                  </span>
-                )}
-              </td>
-            </tr>
-          ))}
+                  {isFinalReg && (
+                    <span className="inline-block mt-0.5 px-1.5 py-0.5 text-[10px] font-bold rounded bg-emerald-50 text-emerald-800 border border-emerald-200">
+                      Final • Regularized
+                    </span>
+                  )}
+                  {isFinalReg && row.regApprovedBy && (
+                    <div className="text-[10px] text-neutral-500 mt-0.5">
+                      Approved by {row.regApprovedBy}
+                    </div>
+                  )}
+                  {isPrevOrig && (
+                    <span className="inline-block mt-0.5 px-1.5 py-0.5 text-[10px] font-bold rounded bg-neutral-200/80 text-neutral-700 border border-neutral-300">
+                      Previous • Original
+                    </span>
+                  )}
+                  {!isPrevOrig && row.totalSessionsForDay > 1 && (
+                    <span className="inline-block mt-0.5 px-1.5 py-0.5 text-[10px] font-bold rounded bg-sky-50 text-sky-700 border border-sky-200">
+                      Session #{row.sessionNumber} of {row.totalSessionsForDay}
+                    </span>
+                  )}
+                </td>
+                <td
+                  className={`px-3 py-2.5 text-xs font-mono font-semibold ${
+                    isPrevOrig ? 'text-neutral-500 italic' : 'text-emerald-700'
+                  }`}
+                >
+                  {row.checkInTime}
+                </td>
+                <td className="px-3 py-2.5 text-xs font-mono">
+                  {row.isOngoing ? (
+                    <Badge variant="success">Active (Clocked In)</Badge>
+                  ) : (
+                    <span
+                      className={`font-semibold ${
+                        isPrevOrig
+                          ? 'text-neutral-500 italic'
+                          : 'text-neutral-700'
+                      }`}
+                    >
+                      {row.checkOutTime}
+                    </span>
+                  )}
+                </td>
+                <td className="px-3 py-2.5 text-xs space-y-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Badge variant={getLocationBadgeVariant(row.checkInLocation)}>
+                      <MapPin className="w-3 h-3" />
+                      In: {row.checkInLocation}
+                    </Badge>
+                    {row.checkOutLocation && (
+                      <Badge
+                        variant={getLocationBadgeVariant(row.checkOutLocation)}
+                      >
+                        Out: {row.checkOutLocation}
+                      </Badge>
+                    )}
+                  </div>
+                  {row.checkInGpsText && (
+                    <div className="text-[10px] font-mono text-neutral-500">
+                      In GPS: {row.checkInGpsText}
+                    </div>
+                  )}
+                  {row.checkOutGpsText && (
+                    <div className="text-[10px] font-mono text-neutral-500">
+                      Out GPS: {row.checkOutGpsText}
+                    </div>
+                  )}
+                </td>
+                <td
+                  className={`px-3 py-2.5 text-xs font-mono font-bold ${
+                    isPrevOrig ? 'text-neutral-500 italic' : 'text-neutral-900'
+                  }`}
+                >
+                  {row.sessionDurationHHMM}
+                </td>
+                <td className="px-3 py-2.5 text-xs font-mono">
+                  {isPrevOrig ? (
+                    <span className="text-[10px] font-semibold text-neutral-400 italic">
+                      Previous entry (superseded)
+                    </span>
+                  ) : row.isFirstRowOfDay ? (
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-extrabold text-sky-800">
+                        {row.dayTotalDurationHHMM}
+                      </span>
+                      <Badge
+                        variant={
+                          row.dayStatus === 'Present'
+                            ? 'success'
+                            : row.dayStatus === 'Late' ||
+                              row.dayStatus === 'Half-Day'
+                            ? 'warning'
+                            : 'neutral'
+                        }
+                      >
+                        {row.dayStatus}
+                      </Badge>
+                    </div>
+                  ) : (
+                    <span className="text-[11px] text-neutral-400">
+                      Day Total: {row.dayTotalDurationHHMM}
+                    </span>
+                  )}
+                </td>
+              </tr>
+            );
+          })}
         </Table>
       )}
     </Card>
