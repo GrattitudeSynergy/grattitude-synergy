@@ -675,13 +675,24 @@ function notifyCollectionListeners(collectionName: string): void {
 // UNIFIED EMPLOYEE & AUTH ACCOUNT RECONCILIATION
 // ============================================================================
 
-function mergeNestedSection(primaryObj: any, secondaryObj: any): any {
+function mergeNestedSection(
+  primaryObj: any,
+  secondaryObj: any,
+  allowExplicitEmptyOverwrite: boolean = false
+): any {
   if (!primaryObj && !secondaryObj) return undefined;
   const out: Record<string, any> = { ...(secondaryObj || {}) };
   for (const [k, v] of Object.entries(primaryObj || {})) {
-    const isEmpty = v === undefined || v === null || (typeof v === 'string' && v.trim() === '');
-    if (!isEmpty || out[k] === undefined) {
-      out[k] = v;
+    if (allowExplicitEmptyOverwrite) {
+      if (v !== undefined) {
+        out[k] = v;
+      }
+    } else {
+      const isEmpty =
+        v === undefined || v === null || (typeof v === 'string' && v.trim() === '');
+      if (!isEmpty || out[k] === undefined) {
+        out[k] = v;
+      }
     }
   }
   return out;
@@ -725,14 +736,32 @@ function mergeEmployeeRecord(existingEmp: any, incomingEmp: any): any {
 
   const primary = incomingTime >= existingTime ? incomingEmp : existingEmp;
   const secondary = incomingTime >= existingTime ? existingEmp : incomingEmp;
+  const hasStrictlyNewerTimestamp =
+    incomingTime !== existingTime && Math.max(incomingTime, existingTime) > 0;
 
   return {
     ...secondary,
     ...primary,
-    personal: mergeNestedSection(primary.personal, secondary.personal),
-    employment: mergeNestedSection(primary.employment, secondary.employment),
-    bank: mergeNestedSection(primary.bank, secondary.bank),
-    legalIdentity: mergeNestedSection(primary.legalIdentity, secondary.legalIdentity),
+    personal: mergeNestedSection(
+      primary.personal,
+      secondary.personal,
+      hasStrictlyNewerTimestamp
+    ),
+    employment: mergeNestedSection(
+      primary.employment,
+      secondary.employment,
+      hasStrictlyNewerTimestamp
+    ),
+    bank: mergeNestedSection(
+      primary.bank,
+      secondary.bank,
+      hasStrictlyNewerTimestamp
+    ),
+    legalIdentity: mergeNestedSection(
+      primary.legalIdentity,
+      secondary.legalIdentity,
+      hasStrictlyNewerTimestamp
+    ),
     shiftConfig: primary.shiftConfig || secondary.shiftConfig,
     passwordHash:
       primary.passwordHash && primary.passwordHash !== '__AUTO_BIND_ON_FIRST_LOGIN__'

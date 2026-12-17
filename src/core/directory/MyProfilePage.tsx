@@ -372,22 +372,31 @@ export const MyProfilePage: React.FC<{
       return;
     }
 
-    // Light format validation for entered contact/statutory fields
+    // Validate only the active tab's contact field so an unrelated field on another tab
+    // can never block saving Emergency Contacts or Primary Work Location.
     const cleanPhone = phone.trim();
     const cleanEmergPhone = emergencyPhone.trim();
-    if (cleanPhone && cleanPhone.replace(/\D/g, '').length < 7) {
+    if (
+      activeTab === 'personal' &&
+      cleanPhone &&
+      cleanPhone.replace(/\D/g, '').length < 7
+    ) {
       showToast(
         'error',
         'Invalid Mobile Number',
-        'Please enter a valid Primary Mobile Number.'
+        'Please enter a valid Primary Mobile Number (at least 7 digits).'
       );
       return;
     }
-    if (cleanEmergPhone && cleanEmergPhone.replace(/\D/g, '').length < 7) {
+    if (
+      activeTab === 'emergency' &&
+      cleanEmergPhone &&
+      cleanEmergPhone.replace(/\D/g, '').length < 7
+    ) {
       showToast(
         'error',
         'Invalid Emergency Contact Phone',
-        'Please enter a valid Emergency Contact Phone Number.'
+        'Please enter a valid Emergency Contact Phone Number (at least 7 digits).'
       );
       return;
     }
@@ -1501,6 +1510,24 @@ export const MyProfilePage: React.FC<{
                 />
               </div>
             </div>
+            {canEditProfile && (
+              <div className="mt-4 pt-3 border-t border-neutral-200 flex items-center justify-between gap-2 max-w-2xl">
+                <span className="text-[11px] text-neutral-500">
+                  {isFormDirty
+                    ? 'You have unsaved changes — click Save Emergency Contact to persist.'
+                    : 'Saved to your central profile.'}
+                </span>
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="sm"
+                  disabled={savingProfile}
+                  icon={<Save className="w-4 h-4" />}
+                >
+                  {savingProfile ? 'Saving...' : 'Save Emergency Contact'}
+                </Button>
+              </div>
+            )}
           </Card>
         )}
       </form>

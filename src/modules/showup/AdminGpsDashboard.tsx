@@ -990,14 +990,17 @@ export const AdminGpsDashboard: React.FC<{
                   {/* 2. Check-In Time */}
                   <td className="px-4 py-3 whitespace-nowrap">
                     <div className="text-xs font-mono font-bold text-neutral-900">
-                      {inMeta.timestamp
+                      {rec.originalCheckInTimestamp
+                        ? new Date(rec.originalCheckInTimestamp).toLocaleTimeString()
+                        : inMeta.timestamp
                         ? new Date(inMeta.timestamp).toLocaleTimeString()
                         : '—'}
                     </div>
                     <div className="text-[11px] font-mono text-neutral-500 mt-0.5">
                       {rec.date}
+                      {rec.regularization ? ' • Original' : ''}
                     </div>
-                    <div className="mt-1">
+                    <div className="mt-1 flex flex-wrap items-center gap-1">
                       <Badge
                         variant={
                           rec.status === 'Present'
@@ -1009,7 +1012,16 @@ export const AdminGpsDashboard: React.FC<{
                       >
                         {rec.status === 'Absent' ? 'Under-reported' : rec.status}
                       </Badge>
+                      {rec.regularization && (
+                        <Badge variant="info">Regularized</Badge>
+                      )}
                     </div>
+                    {rec.regularization && (
+                      <div className="mt-1 text-[10px] text-sky-800 bg-sky-50 border border-sky-200 rounded px-1.5 py-0.5 font-mono">
+                        Approved IN: {rec.regularization.requestedPunchIn} (by{' '}
+                        {rec.regularization.approvedBy})
+                      </div>
+                    )}
                   </td>
 
                   {/* 3. Check-In Location */}
@@ -1070,16 +1082,25 @@ export const AdminGpsDashboard: React.FC<{
 
                   {/* 5. Check-Out Time */}
                   <td className="px-4 py-3 whitespace-nowrap">
-                    {outMeta.hasCheckedOut ? (
+                    {outMeta.hasCheckedOut || rec.regularization ? (
                       <>
                         <div className="text-xs font-mono font-bold text-neutral-900">
-                          {outMeta.timestamp
+                          {rec.originalCheckOutTimestamp
+                            ? new Date(
+                                rec.originalCheckOutTimestamp
+                              ).toLocaleTimeString()
+                            : outMeta.timestamp
                             ? new Date(outMeta.timestamp).toLocaleTimeString()
                             : '—'}
                         </div>
                         <div className="text-[11px] font-mono text-neutral-500 mt-0.5">
                           Total: {formatDurationMsToHHMM(getRecordNetDurationMs(rec))}
                         </div>
+                        {rec.regularization && (
+                          <div className="mt-1 text-[10px] text-sky-800 bg-sky-50 border border-sky-200 rounded px-1.5 py-0.5 font-mono">
+                            Approved OUT: {rec.regularization.requestedPunchOut}
+                          </div>
+                        )}
                       </>
                     ) : (
                       <span className="text-xs text-neutral-400 italic">

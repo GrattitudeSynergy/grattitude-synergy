@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Clock,
   LogIn,
@@ -52,6 +52,9 @@ export const PunchWidget: React.FC<{
     useState<OfficeLocationConfig | null>(DEFAULT_OFFICE_LOCATION_CONFIG);
   const [isCapturingGps, setIsCapturingGps] = useState<boolean>(false);
   const [gpsError, setGpsError] = useState<string | null>(null);
+  // Strict duplicate-click / retry guard — ensures attendance is only recorded on explicit manual clicks
+  const punchInFlightRef = useRef<boolean>(false);
+  const lastPunchCompletedAtRef = useRef<number>(0);
   const [permissionState, setPermissionState] = useState<
     'granted' | 'prompt' | 'denied'
   >(() => {
@@ -325,6 +328,10 @@ export const PunchWidget: React.FC<{
   };
 
   const handleClockIn = async () => {
+    // Manual-only & duplicate-click protection
+    if (isClockedIn || punchInFlightRef.current) return;
+    if (Date.now() - lastPunchCompletedAtRef.current < 3000) return;
+    punchInFlightRef.current = true;
     setGpsError(null);
     setIsCapturingGps(true);
 
@@ -434,9 +441,11 @@ export const PunchWidget: React.FC<{
         totalHours: todayRecord?.totalHours || 0,
         isLate,
         isHalfDay: false,
+        updatedAt: new Date().toISOString(),
       };
 
       await FirestoreEngine.setDocument('showup_attendance', recordId, newRecord);
+      lastPunchCompletedAtRef.current = Date.now();
 
       // If first punch of the day is late, increment lateMarksCount & apply 3-late-marks = 0.5 CSL deduction rule
       if (isFirstPunch && isLate) {
@@ -541,12 +550,16 @@ export const PunchWidget: React.FC<{
         );
       }
     } finally {
+      punchInFlightRef.current = false;
       setIsCapturingGps(false);
     }
   };
 
   const handleClockOut = async () => {
-    if (!todayRecord) return;
+    // Manual-only & duplicate-click protection
+    if (!todayRecord || !isClockedIn || punchInFlightRef.current) return;
+    if (Date.now() - lastPunchCompletedAtRef.current < 3000) return;
+    punchInFlightRef.current = true;
     setGpsError(null);
     setIsCapturingGps(true);
 
@@ -573,6 +586,10 @@ export const PunchWidget: React.FC<{
       const locEval = evaluateAttendanceLocation(capturedGps, officeLocation);
       const checkOutLocationStatus: NormalizedLocationStatus =
         locEval.locationStatus;
+      if (locEval.isLowAccuracyFallback && locEval.lowAccuracyReason) {
+        checkOutUnavailableReason = locEval.lowAccuracyReason;
+        setGpsError(locEval.lowAccuracyReason);
+      }
       const enrichedGps: AttendanceGeoLocation | undefined = capturedGps
         ? {
             ...capturedGps,
@@ -626,6 +643,7 @@ export const PunchWidget: React.FC<{
         totalHours: computedHours,
         status: evaluation.status,
         isHalfDay: evaluation.isHalfDay,
+        updatedAt: new Date().toISOString(),
       };
 
       await FirestoreEngine.setDocument(
@@ -633,6 +651,7 @@ export const PunchWidget: React.FC<{
         todayRecord.id,
         updated
       );
+      lastPunchCompletedAtRef.current = Date.now();
       showToast(
         'info',
         'Checked Out Successfully',
@@ -641,6 +660,7 @@ export const PunchWidget: React.FC<{
         } • Check-Out: ${checkOutLocationStatus} (${checkOutDevice.deviceType})`
       );
     } finally {
+      punchInFlightRef.current = false;
       setIsCapturingGps(false);
     }
   };

@@ -545,15 +545,19 @@ export const ShowUpModule: React.FC<{
       return;
     }
 
+    const reviewedAtIso = new Date().toISOString();
+
     await FirestoreEngine.updateDocument<ShowupRegularization>(
       'showup_regularizations',
       reg.id,
       {
         status: decision,
         reviewedBy: currentEmployee.name,
-        reviewedAt: new Date().toISOString(),
+        reviewedAt: reviewedAtIso,
       }
     );
+
+    let auditDetails = `${decision} attendance regularization for ${reg.employeeName} on ${reg.date} (Requested: ${reg.requestedPunchIn}–${reg.requestedPunchOut}).`;
 
     if (decision === 'Approved') {
       const [inH, inM] = reg.requestedPunchIn.split(':').map(Number);
@@ -579,30 +583,163 @@ export const ShowUpModule: React.FC<{
         policy
       );
 
+      // CRITICAL: Fetch existing attendance record FIRST so we NEVER erase or overwrite
+      // original GPS coordinates, location statuses, device details, or original timestamps.
       const attId = `${reg.employeeId}_${reg.date}`;
-      const newAtt: ShowupAttendanceRecord = {
-        id: attId,
-        employeeId: reg.employeeId,
-        employeeName: reg.employeeName,
+      const regEmpNorm = PermissionsService.normalizeEmpId(reg.employeeId);
+      const existingAtt =
+        (await FirestoreEngine.getDocument<ShowupAttendanceRecord>(
+          'showup_attendance',
+          attId
+        )) ||
+        attendance.find(
+          (a) =>
+            a.date === reg.date &&
+            (a.id === attId ||
+              PermissionsService.normalizeEmpId(a.employeeId) === regEmpNorm)
+        ) ||
+        null;
+
+      const origInPunch = existingAtt?.punches?.find((p) => p.type === 'IN');
+      const origOutPunch = [...(existingAtt?.punches || [])]
+        .reverse()
+        .find((p) => p.type === 'OUT');
+
+      const preservedInLocStatus =
+        existingAtt?.checkInLocationStatus ||
+        origInPunch?.locationStatus ||
+        (existingAtt?.locationStatus === 'Office'
+          ? 'In Office'
+          : existingAtt?.locationStatus);
+      const preservedInGps =
+        existingAtt?.checkInLocation || origInPunch?.gpsLocation;
+      const preservedInDist =
+        existingAtt?.checkInDistanceFromOfficeMeters ??
+        origInPunch?.distanceFromOfficeMeters ??
+        existingAtt?.distanceFromOfficeMeters;
+      const preservedInDevice =
+        existingAtt?.checkInDevice || origInPunch?.deviceInfo;
+
+      const preservedOutLocStatus =
+        existingAtt?.checkOutLocationStatus || origOutPunch?.locationStatus;
+      const preservedOutGps =
+        existingAtt?.checkOutLocation || origOutPunch?.gpsLocation;
+      const preservedOutDist =
+        existingAtt?.checkOutDistanceFromOfficeMeters ??
+        origOutPunch?.distanceFromOfficeMeters;
+      const preservedOutDevice =
+        existingAtt?.checkOutDevice || origOutPunch?.deviceInfo;
+
+      const origCheckInTs =
+        existingAtt?.originalCheckInTimestamp ||
+        existingAtt?.checkInTimestamp ||
+        origInPunch?.timestamp;
+      const origCheckOutTs =
+        existingAtt?.originalCheckOutTimestamp ||
+        existingAtt?.checkOutTimestamp ||
+        origOutPunch?.timestamp;
+
+      const regInTimestamp = `${reg.date}T${reg.requestedPunchIn}:00`;
+      const regOutTimestamp = `${reg.date}T${reg.requestedPunchOut}:00`;
+
+      const regularizedAtt: ShowupAttendanceRecord = {
+        ...(existingAtt || {}),
+        id: existingAtt?.id || attId,
+        employeeId: existingAtt?.employeeId || reg.employeeId,
+        employeeName: existingAtt?.employeeName || reg.employeeName,
+        employeeEcode: existingAtt?.employeeEcode || targetEmp?.ecode,
+        department: existingAtt?.department || targetEmp?.department,
         date: reg.date,
         status: evalStatus.status,
         punches: [
           {
             type: 'IN',
-            timestamp: `${reg.date}T${reg.requestedPunchIn}:00`,
-            locationNote: 'Regularized Punch',
+            timestamp: regInTimestamp,
+            locationNote:
+              preservedInLocStatus || 'Location Unavailable',
+            ...(preservedInLocStatus
+              ? { locationStatus: preservedInLocStatus }
+              : { locationStatus: 'Location Unavailable' }),
+            ...(preservedInDist !== undefined
+              ? { distanceFromOfficeMeters: preservedInDist }
+              : {}),
+            ...(preservedInDevice ? { deviceInfo: preservedInDevice } : {}),
+            ...(preservedInGps ? { gpsLocation: preservedInGps } : {}),
           },
           {
             type: 'OUT',
-            timestamp: `${reg.date}T${reg.requestedPunchOut}:00`,
-            locationNote: 'Regularized Punch',
+            timestamp: regOutTimestamp,
+            locationNote:
+              preservedOutLocStatus || 'Location Unavailable',
+            ...(preservedOutLocStatus
+              ? { locationStatus: preservedOutLocStatus }
+              : { locationStatus: 'Location Unavailable' }),
+            ...(preservedOutDist !== undefined
+              ? { distanceFromOfficeMeters: preservedOutDist }
+              : {}),
+            ...(preservedOutDevice ? { deviceInfo: preservedOutDevice } : {}),
+            ...(preservedOutGps ? { gpsLocation: preservedOutGps } : {}),
           },
         ],
+        // Preserve original captured Check-In / Check-Out GPS, location statuses, and device info untouched
+        checkInTimestamp: origCheckInTs || regInTimestamp,
+        checkInLocation: preservedInGps,
+        checkInLocationStatus: preservedInLocStatus || 'Location Unavailable',
+        checkInDistanceFromOfficeMeters: preservedInDist,
+        checkInLocationUnavailableReason:
+          existingAtt?.checkInLocationUnavailableReason ||
+          (!preservedInGps && !preservedInLocStatus
+            ? 'Added via approved regularization (no original GPS punch captured)'
+            : undefined),
+        checkInDevice: preservedInDevice,
+        checkOutTimestamp: origCheckOutTs || regOutTimestamp,
+        checkOutLocation: preservedOutGps,
+        checkOutLocationStatus: preservedOutLocStatus || 'Location Unavailable',
+        checkOutDistanceFromOfficeMeters: preservedOutDist,
+        checkOutLocationUnavailableReason:
+          existingAtt?.checkOutLocationUnavailableReason ||
+          (!preservedOutGps && !preservedOutLocStatus
+            ? 'Added via approved regularization (no original GPS punch captured)'
+            : undefined),
+        checkOutDevice: preservedOutDevice,
+        locationStatus: preservedInLocStatus || 'Location Unavailable',
+        distanceFromOfficeMeters: preservedInDist,
+        // Permanently retain original snapshot for audit & separate Admin inspection
+        originalCheckInTimestamp: origCheckInTs,
+        originalCheckOutTimestamp: origCheckOutTs,
+        originalPunches: existingAtt?.originalPunches || existingAtt?.punches,
+        originalStatus: existingAtt?.originalStatus || existingAtt?.status,
+        originalTotalHours:
+          existingAtt?.originalTotalHours ?? existingAtt?.totalHours,
+        regularization: {
+          regularizationId: reg.id,
+          status: 'Approved',
+          approvedBy: currentEmployee.name,
+          approvedAt: reviewedAtIso,
+          requestedPunchIn: reg.requestedPunchIn,
+          requestedPunchOut: reg.requestedPunchOut,
+          reason: reg.reason,
+        },
         totalHours,
         isLate,
         isHalfDay: evalStatus.isHalfDay,
+        updatedAt: reviewedAtIso,
       };
-      await FirestoreEngine.setDocument('showup_attendance', attId, newAtt);
+      await FirestoreEngine.setDocument(
+        'showup_attendance',
+        regularizedAtt.id,
+        regularizedAtt
+      );
+
+      auditDetails = `Approved regularization for ${reg.employeeName} on ${reg.date}. Original: IN=${
+        origCheckInTs ? new Date(origCheckInTs).toLocaleTimeString() : 'None'
+      }, OUT=${
+        origCheckOutTs ? new Date(origCheckOutTs).toLocaleTimeString() : 'None'
+      }, Location=${
+        preservedInLocStatus || 'Location Unavailable'
+      } -> Approved Correction: ${reg.requestedPunchIn}–${
+        reg.requestedPunchOut
+      } (${totalHours}h) by ${currentEmployee.name}. Original GPS & timestamps preserved.`;
     }
 
     await NotificationService.create({
@@ -618,12 +755,14 @@ export const ShowUpModule: React.FC<{
       actor: currentEmployee,
       targetId: reg.id,
       targetType: 'ShowupRegularization',
-      details: `${decision} attendance regularization for ${reg.employeeName} on ${reg.date}.`,
+      details: auditDetails,
     });
     showToast(
       decision === 'Approved' ? 'success' : 'warning',
       `Regularization ${decision}`,
-      `Attendance record for ${reg.date} updated.`
+      decision === 'Approved'
+        ? `Regularization approved for ${reg.date}. Original GPS & timestamps preserved.`
+        : `Regularization request for ${reg.date} rejected. Original attendance untouched.`
     );
   };
 

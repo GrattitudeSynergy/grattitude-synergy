@@ -433,6 +433,23 @@ export interface ShowupAttendanceRecord {
   totalHours: number;
   isLate: boolean;
   isHalfDay: boolean;
+  // Original attendance snapshot preserved untouched when a regularization is approved
+  originalCheckInTimestamp?: string;
+  originalCheckOutTimestamp?: string;
+  originalPunches?: ShowupAttendanceRecord['punches'];
+  originalStatus?: AttendanceStatus;
+  originalTotalHours?: number;
+  // Approved regularization metadata kept separate from original attendance
+  regularization?: {
+    regularizationId: string;
+    status: 'Approved';
+    approvedBy: string;
+    approvedAt: string;
+    requestedPunchIn: string;
+    requestedPunchOut: string;
+    reason: string;
+  };
+  updatedAt?: string;
 }
 
 export interface ShowupPolicyConfig {
