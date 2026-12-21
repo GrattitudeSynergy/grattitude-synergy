@@ -12,6 +12,7 @@ import {
   ShieldCheck,
   MapPin,
   Clock,
+  Network,
 } from 'lucide-react';
 import {
   Card,
@@ -28,6 +29,7 @@ import { PermissionsService } from '../services/permissionsService';
 import { AuditService } from '../services/auditService';
 import { SEED_SHOWUP_POLICY, STANDARD_DEPARTMENTS } from '../seedData';
 import { AddEmployeeModal } from './AddEmployeeModal';
+import { OrgStructureTree } from './OrgStructureTree';
 import { EmployeeFormBuilder } from './EmployeeFormBuilder';
 import { CompensationLockSettings } from './CompensationLockSettings';
 import { PerformLockSettings } from './PerformLockSettings';
@@ -48,6 +50,7 @@ export const EmployeeMasterList: React.FC<{
   const { showToast } = useToast();
   const [activeSubTab, setActiveSubTab] = useState<
     | 'directory'
+    | 'org-structure'
     | 'shift-management'
     | 'kpi-assignment'
     | 'gps-tracker'
@@ -78,6 +81,7 @@ export const EmployeeMasterList: React.FC<{
   const [deleteTargetEmp, setDeleteTargetEmp] = useState<Employee | null>(null);
 
   const isAdmin = PermissionsService.isAdmin(currentEmployee);
+  const canViewOrgStructure = PermissionsService.isAdminOrCEO(currentEmployee);
   const canAccessGps = PermissionsService.canAccessEmployeeGpsLocations(currentEmployee);
 
   useEffect(() => {
@@ -191,6 +195,15 @@ export const EmployeeMasterList: React.FC<{
       icon: <Users className="w-3.5 h-3.5" />,
       badge: employees.length,
     },
+    ...(canViewOrgStructure
+      ? [
+          {
+            id: 'org-structure',
+            label: 'Organisation Structure',
+            icon: <Network className="w-3.5 h-3.5" />,
+          },
+        ]
+      : []),
     ...(canAccessGps
       ? [
           {
@@ -262,6 +275,21 @@ export const EmployeeMasterList: React.FC<{
           </Button>
         )}
       </div>
+
+      {activeSubTab === 'org-structure' && canViewOrgStructure && (
+        <OrgStructureTree
+          currentEmployee={currentEmployee}
+          employees={employees}
+          onEditEmployee={
+            isAdmin
+              ? (emp) => {
+                  setEditingEmployee(emp);
+                  setAddModalOpen(true);
+                }
+              : undefined
+          }
+        />
+      )}
 
       {activeSubTab === 'accounts-access' && isAdmin && (
         <GrattitudeAccountsAccessControl
