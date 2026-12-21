@@ -179,21 +179,21 @@ export const Table: React.FC<{
   className?: string;
 }> = ({ headers, children, className = '' }) => {
   return (
-    <div className={`overflow-x-auto border border-neutral-200 rounded-xl bg-white ${className}`}>
-      <table className="w-full text-left border-collapse">
+    <div className={`overflow-x-hidden border border-neutral-200 rounded-xl bg-white ${className}`}>
+      <table className="w-full table-auto text-left border-collapse">
         <thead>
           <tr className="bg-neutral-50 border-b border-neutral-200">
             {headers.map((h, i) => (
               <th
                 key={i}
-                className="px-4 py-3 text-xs font-bold uppercase tracking-wider text-neutral-600"
+                className="px-3 py-2.5 text-[11px] font-bold uppercase tracking-wider text-neutral-600 break-words"
               >
                 {h}
               </th>
             ))}
           </tr>
         </thead>
-        <tbody className="divide-y divide-neutral-200 text-sm text-neutral-800">{children}</tbody>
+        <tbody className="divide-y divide-neutral-200 text-sm text-neutral-800 break-words">{children}</tbody>
       </table>
     </div>
   );

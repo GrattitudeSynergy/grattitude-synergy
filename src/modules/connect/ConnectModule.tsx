@@ -592,7 +592,7 @@ export const ConnectModule: React.FC<{
         />
       ) : viewMode === 'kanban' ? (
         /* 7-STAGE INTERACTIVE KANBAN BOARD (Drag-and-Drop + Stage Advancement) */
-        <div className="grid grid-cols-1 md:grid-cols-7 gap-3 overflow-x-auto pb-2">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7 gap-3 pb-2">
           {DEAL_STAGES.map((stage) => {
             const colLeads = filteredLeads.filter((l) => l.stage === stage);
             const colTotal = colLeads.reduce((s, l) => s + l.value, 0);

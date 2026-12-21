@@ -687,7 +687,7 @@ export const AdminEmployeeMonitoring: React.FC<AdminEmployeeMonitoringProps> = (
                     </td>
 
                     <td className="px-4 py-3.5">
-                      <div className="p-2 rounded-lg bg-neutral-50 border border-neutral-200 space-y-1 text-[11px] min-w-[185px]">
+                      <div className="p-2 rounded-lg bg-neutral-50 border border-neutral-200 space-y-1 text-[11px]">
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-neutral-600">Late Marks:</span>
                           <strong className="font-mono text-amber-700">

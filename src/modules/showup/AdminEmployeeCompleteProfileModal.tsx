@@ -498,40 +498,54 @@ export const AdminEmployeeCompleteProfileModal: React.FC<
       aria-label={`Complete Employee Profile — ${employee.name}`}
     >
       <div className="bg-white rounded-2xl shadow-2xl border border-neutral-200 w-full max-w-7xl max-h-[94vh] flex flex-col overflow-hidden">
-        {/* PINNED HEADER */}
-        <div className="px-5 py-4 bg-gradient-to-r from-neutral-900 via-neutral-800 to-neutral-900 text-white shrink-0">
+        {/* PINNED HEADER — Matches Light Enterprise Theme */}
+        <div className="px-5 py-4 bg-neutral-50/90 border-b border-neutral-200 text-neutral-900 shrink-0">
           <div className="flex items-start justify-between gap-4">
             <div className="flex items-center gap-3.5 min-w-0">
-              <div className="w-12 h-12 rounded-xl bg-emerald-500/20 border border-emerald-400/40 flex items-center justify-center text-base font-extrabold text-emerald-200 shrink-0">
+              <div className="w-11 h-11 rounded-lg bg-neutral-900 text-white flex items-center justify-center text-sm font-extrabold shrink-0 shadow-xs">
                 {initials}
               </div>
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="text-base sm:text-lg font-extrabold truncate">
+                  <h2 className="text-base sm:text-lg font-extrabold text-neutral-900 truncate">
                     {employee.name}
                   </h2>
-                  <span className="px-2 py-0.5 text-[11px] font-mono font-bold bg-white/10 border border-white/20 rounded-md">
+                  <span className="px-2 py-0.5 text-[11px] font-mono font-bold bg-white text-neutral-700 border border-neutral-300 rounded-md">
                     {employee.ecode}
                   </span>
                   <Badge variant={employee.status === 'Active' ? 'success' : 'warning'}>
                     {employee.status}
                   </Badge>
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider bg-amber-500/20 text-amber-200 border border-amber-400/30 rounded-md">
-                    <ShieldCheck className="w-3 h-3" />
+                  <Badge variant="neutral">
+                    <ShieldCheck className="w-3 h-3 text-neutral-600" />
                     Admin-Only Complete Profile
-                  </span>
+                  </Badge>
                 </div>
-                <div className="text-xs text-neutral-300 mt-0.5 truncate">
-                  {employee.designation} • {employee.department}
-                  {employee.vertical ? ` • ${employee.vertical}` : ''} • {employee.email}
-                  {employee.personal?.phone ? ` • ${employee.personal.phone}` : ''}
+                <div className="text-xs text-neutral-600 mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                  <span className="font-semibold text-neutral-800">{employee.designation}</span>
+                  <span>•</span>
+                  <span>{employee.department}</span>
+                  {employee.vertical && (
+                    <>
+                      <span>•</span>
+                      <span>{employee.vertical}</span>
+                    </>
+                  )}
+                  <span>•</span>
+                  <span className="font-mono text-neutral-500">{employee.email}</span>
+                  {employee.personal?.phone && (
+                    <>
+                      <span>•</span>
+                      <span className="font-mono text-neutral-500">{employee.personal.phone}</span>
+                    </>
+                  )}
                 </div>
               </div>
             </div>
             <button
               type="button"
               onClick={onClose}
-              className="p-2 rounded-lg text-neutral-300 hover:text-white hover:bg-white/10 transition-colors cursor-pointer shrink-0"
+              className="p-2 rounded-lg text-neutral-500 hover:text-neutral-900 hover:bg-neutral-200/70 transition-colors cursor-pointer shrink-0"
               aria-label="Close complete profile"
             >
               <X className="w-5 h-5" />
@@ -539,15 +553,15 @@ export const AdminEmployeeCompleteProfileModal: React.FC<
           </div>
 
           {/* Profile Completion Strip */}
-          <div className="mt-3 pt-3 border-t border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="mt-3 pt-3 border-t border-neutral-200 flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex items-center gap-3 flex-1 min-w-[220px]">
-              <span className="text-neutral-300 font-semibold whitespace-nowrap">
+              <span className="text-neutral-700 font-bold whitespace-nowrap">
                 Profile Completion: {profile.percent}% ({profile.completedCount}/{profile.totalCount})
               </span>
-              <div className="flex-1 max-w-xs h-2 bg-white/15 rounded-full overflow-hidden">
+              <div className="flex-1 max-w-xs h-2 bg-neutral-200 rounded-sm overflow-hidden">
                 <div
-                  className={`h-full rounded-full transition-all ${
-                    profile.isComplete ? 'bg-emerald-400' : 'bg-amber-400'
+                  className={`h-full rounded-sm transition-all ${
+                    profile.isComplete ? 'bg-emerald-600' : 'bg-amber-500'
                   }`}
                   style={{ width: `${profile.percent}%` }}
                 />
@@ -558,13 +572,13 @@ export const AdminEmployeeCompleteProfileModal: React.FC<
                 {profile.missingFields.slice(0, 6).map((f) => (
                   <span
                     key={f}
-                    className="px-1.5 py-0.5 text-[10px] font-semibold bg-amber-500/20 text-amber-200 border border-amber-400/30 rounded"
+                    className="px-2 py-0.5 text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 rounded-md"
                   >
                     Missing: {f}
                   </span>
                 ))}
                 {profile.missingFields.length > 6 && (
-                  <span className="px-1.5 py-0.5 text-[10px] font-semibold bg-white/10 text-neutral-200 rounded">
+                  <span className="px-2 py-0.5 text-[10px] font-semibold bg-neutral-100 text-neutral-700 border border-neutral-200 rounded-md">
                     +{profile.missingFields.length - 6} more
                   </span>
                 )}
@@ -573,8 +587,8 @@ export const AdminEmployeeCompleteProfileModal: React.FC<
           </div>
         </div>
 
-        {/* PINNED TAB BAR */}
-        <div className="px-4 bg-neutral-50 border-b border-neutral-200 flex items-center gap-1 overflow-x-auto shrink-0">
+        {/* PINNED TAB BAR — Wraps cleanly with zero horizontal scroll */}
+        <div className="px-5 py-2.5 bg-white border-b border-neutral-200 flex flex-wrap items-center gap-1.5 shrink-0">
           {tabs.map((tab) => {
             const isActive = activeTab === tab.id;
             return (
@@ -582,20 +596,20 @@ export const AdminEmployeeCompleteProfileModal: React.FC<
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
-                className={`inline-flex items-center gap-1.5 px-3 py-2.5 text-xs font-bold border-b-2 whitespace-nowrap transition-colors cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg border transition-colors cursor-pointer ${
                   isActive
-                    ? 'border-neutral-900 text-neutral-900 bg-white'
-                    : 'border-transparent text-neutral-500 hover:text-neutral-800 hover:bg-neutral-100/70'
+                    ? 'bg-neutral-900 text-white border-neutral-900 shadow-2xs'
+                    : 'bg-white text-neutral-600 border-neutral-200 hover:bg-neutral-100 hover:text-neutral-900'
                 }`}
               >
                 {tab.icon}
                 <span>{tab.label}</span>
                 {tab.count !== undefined && (
                   <span
-                    className={`ml-0.5 px-1.5 py-0.2 rounded-full text-[10px] font-mono ${
+                    className={`ml-0.5 px-1.5 py-0.2 rounded-sm text-[10px] font-mono ${
                       isActive
-                        ? 'bg-neutral-900 text-white'
-                        : 'bg-neutral-200 text-neutral-700'
+                        ? 'bg-white/20 text-white'
+                        : 'bg-neutral-100 text-neutral-700'
                     }`}
                   >
                     {tab.count}

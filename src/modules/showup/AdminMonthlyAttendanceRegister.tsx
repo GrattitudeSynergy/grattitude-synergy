@@ -652,8 +652,8 @@ export const AdminMonthlyAttendanceRegister: React.FC<
 
         {/* VIEW MODE 1: ALL EMPLOYEES MONTHLY ATTENDANCE SHEET */}
         {viewMode === 'register' && (
-          <div className="overflow-x-auto border border-neutral-200 rounded-xl">
-            <table className="w-full text-left border-collapse">
+          <div className="overflow-x-hidden border border-neutral-200 rounded-xl">
+            <table className="w-full table-fixed text-left border-collapse">
               <thead>
                 <tr className="bg-neutral-50 border-b border-neutral-200 text-[11px] font-bold text-neutral-600">
                   <th className="py-2.5 px-3 sticky left-0 bg-neutral-50 z-10 min-w-[190px] border-r border-neutral-200">

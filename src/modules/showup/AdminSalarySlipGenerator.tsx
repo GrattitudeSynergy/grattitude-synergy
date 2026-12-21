@@ -897,7 +897,7 @@ export const AdminSalarySlipGenerator: React.FC<AdminSalarySlipGeneratorProps> =
 
       {/* EXACT-FORMAT WYSIWYG EDITABLE SALARY SLIP SHEET (MATCHING UPLOADED WORD DOC) */}
       {slip && (
-        <div className="bg-white border border-neutral-300 shadow-md rounded-xl p-4 sm:p-6 overflow-x-auto">
+        <div className="bg-white border border-neutral-300 shadow-md rounded-xl p-4 sm:p-6 overflow-x-hidden">
           <div className="min-w-[820px] max-w-[960px] mx-auto bg-white text-neutral-900">
             {/* Document Header */}
             <div className="flex flex-col items-center text-center mb-3 space-y-1">

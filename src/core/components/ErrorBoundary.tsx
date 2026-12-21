@@ -44,7 +44,7 @@ export class ErrorBoundary extends Component<Props, State> {
               An unexpected fault occurred in the current view. Your offline Firestore cache and session state remain intact.
             </p>
             {this.state.error && (
-              <pre className="mt-4 p-3 bg-neutral-900 text-rose-300 text-xs font-mono rounded-lg text-left overflow-x-auto">
+              <pre className="mt-4 p-3 bg-neutral-900 text-rose-300 text-xs font-mono rounded-lg text-left whitespace-pre-wrap break-words overflow-x-hidden">
                 {this.state.error.message}
               </pre>
             )}
