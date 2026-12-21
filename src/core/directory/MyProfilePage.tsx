@@ -30,6 +30,7 @@ import {
 import { FirestoreEngine } from '../firebase/firebaseConfig';
 import { PermissionsService } from '../services/permissionsService';
 import { AuditService } from '../services/auditService';
+import { STANDARD_DEPARTMENTS } from '../seedData';
 import type {
   Employee,
   CompensationLockConfig,
@@ -1049,22 +1050,31 @@ export const MyProfilePage: React.FC<{
                 <label className="block text-xs font-bold text-neutral-700 mb-1">
                   Department
                 </label>
-                <input
+                <select
                   id="profile-field-department"
-                  type="text"
                   disabled={!canEditProfile}
                   value={department}
                   onChange={(e) => {
                     setDepartment(e.target.value);
                     setIsFormDirty(true);
                   }}
-                  placeholder="Enter your department"
                   className={`w-full px-3 py-2 text-xs font-medium border border-neutral-300 rounded-lg bg-white disabled:bg-neutral-100 ${highlightClass(
                     'profile-field-department'
                   )}`}
-                />
+                >
+                  {!STANDARD_DEPARTMENTS.includes(department as any) && (
+                    <option value={department}>
+                      {department ? `${department} (Current — Please update)` : 'Select Department'}
+                    </option>
+                  )}
+                  {STANDARD_DEPARTMENTS.map((dept) => (
+                    <option key={dept} value={dept}>
+                      {dept}
+                    </option>
+                  ))}
+                </select>
                 <p className="text-[11px] text-neutral-500 mt-1">
-                  Enter your department name and save. Updates sync across all modules.
+                  Select your department and save. Updates sync across all modules.
                 </p>
               </div>
 

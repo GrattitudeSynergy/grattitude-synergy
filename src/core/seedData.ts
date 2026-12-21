@@ -864,6 +864,13 @@ export const SEED_FISCAL_SETTINGS: FiscalSettings = {
   updatedBy: 'EMP-001',
 };
 
+export const STANDARD_DEPARTMENTS = [
+  'Buildings and Facility',
+  'Products and Processes',
+  'Central Function',
+  'Enterprise and Portfolios',
+] as const;
+
 export const SEED_DEFAULT_FORM_FIELDS: DynamicFormField[] = [
   {
     id: 'fld_ecode',
@@ -914,9 +921,9 @@ export const SEED_DEFAULT_FORM_FIELDS: DynamicFormField[] = [
     key: 'department',
     label: 'Department',
     section: 'Job Details',
-    type: 'text',
+    type: 'select',
     required: true,
-    placeholder: 'Enter department name',
+    options: [...STANDARD_DEPARTMENTS],
     isSystem: true,
     order: 5,
   },
