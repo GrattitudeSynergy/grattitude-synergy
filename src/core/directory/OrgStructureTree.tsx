@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import {
   Network,
   Users,
@@ -18,6 +18,11 @@ import {
   Calendar,
   Edit3,
   X,
+  ZoomIn,
+  ZoomOut,
+  RotateCcw,
+  Scan,
+  Move,
 } from 'lucide-react';
 import {
   Card,
@@ -90,6 +95,83 @@ export const OrgStructureTree: React.FC<OrgStructureTreeProps> = ({
   const [includeInactive, setIncludeInactive] = useState(false);
   const [collapsedIds, setCollapsedIds] = useState<Record<string, boolean>>({});
   const [selectedEmp, setSelectedEmp] = useState<Employee | null>(null);
+
+  // Interactive Canvas Zoom & Pan State
+  const [zoom, setZoom] = useState<number>(0.9);
+  const [isPanning, setIsPanning] = useState(false);
+  const [contentSize, setContentSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const treeContentRef = useRef<HTMLDivElement | null>(null);
+  const panStartRef = useRef<{ x: number; y: number; scrollLeft: number; scrollTop: number } | null>(null);
+
+  const clampZoom = (z: number) => Math.min(1.5, Math.max(0.3, Math.round(z * 100) / 100));
+  const handleZoomIn = () => setZoom((z) => clampZoom(z + 0.1));
+  const handleZoomOut = () => setZoom((z) => clampZoom(z - 0.1));
+  const handleZoomReset = () => setZoom(1);
+
+  const handleFitToScreen = useCallback(() => {
+    const vp = viewportRef.current;
+    const content = treeContentRef.current;
+    if (!vp || !content) return;
+    const naturalW = content.scrollWidth;
+    const naturalH = content.scrollHeight;
+    if (naturalW <= 0 || naturalH <= 0) return;
+    const availW = Math.max(200, vp.clientWidth - 48);
+    const availH = Math.max(200, vp.clientHeight - 48);
+    const fitScale = Math.min(availW / naturalW, availH / naturalH, 1);
+    setZoom(clampZoom(fitScale));
+    vp.scrollTo({ left: 0, top: 0, behavior: 'smooth' });
+  }, []);
+
+  useEffect(() => {
+    const el = treeContentRef.current;
+    if (!el || viewMode !== 'diagram') return;
+    const measure = () => {
+      setContentSize({ w: el.scrollWidth, h: el.scrollHeight });
+    };
+    measure();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(measure);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+  }, [viewMode, collapsedIds, employees, search, deptFilter, includeInactive]);
+
+  const handleCanvasMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    const target = e.target as HTMLElement;
+    if (target.closest('button') || target.closest('[data-org-card="true"]')) return;
+    const vp = viewportRef.current;
+    if (!vp) return;
+    setIsPanning(true);
+    panStartRef.current = {
+      x: e.clientX,
+      y: e.clientY,
+      scrollLeft: vp.scrollLeft,
+      scrollTop: vp.scrollTop,
+    };
+  };
+
+  const handleCanvasMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!isPanning || !panStartRef.current || !viewportRef.current) return;
+    const dx = e.clientX - panStartRef.current.x;
+    const dy = e.clientY - panStartRef.current.y;
+    viewportRef.current.scrollLeft = panStartRef.current.scrollLeft - dx;
+    viewportRef.current.scrollTop = panStartRef.current.scrollTop - dy;
+  };
+
+  const handleCanvasMouseUp = () => {
+    setIsPanning(false);
+    panStartRef.current = null;
+  };
+
+  const handleCanvasWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? 0.08 : -0.08;
+      setZoom((z) => clampZoom(z + delta));
+    }
+  };
 
   const visibleEmployees = useMemo(() => {
     return employees.filter((e) => {
@@ -253,7 +335,7 @@ export const OrgStructureTree: React.FC<OrgStructureTreeProps> = ({
     );
   }
 
-  // Recursive Visual Tree Diagram Node (zero horizontal scroll — wide sibling groups wrap neatly)
+  // Recursive Proper Org-Chart Tree Diagram Node (non-wrapping siblings with crisp orthogonal connectors)
   const renderDiagramNode = (node: OrgNode) => {
     const emp = node.employee;
     const hasChildren = node.children.length > 0;
@@ -262,17 +344,18 @@ export const OrgStructureTree: React.FC<OrgStructureTreeProps> = ({
     const accent = ROLE_ACCENT_BAR[emp.role] || 'bg-neutral-400';
 
     return (
-      <div key={emp.id} className="flex flex-col items-center">
+      <div key={emp.id} className="flex flex-col items-center shrink-0">
         {/* Node Card */}
         <div
+          data-org-card="true"
           onClick={() => setSelectedEmp(emp)}
-          className={`group relative w-52 bg-white rounded-xl border transition-all cursor-pointer overflow-hidden shadow-2xs hover:shadow-md ${
+          className={`group relative w-56 bg-white rounded-xl border transition-all cursor-pointer overflow-hidden shadow-xs hover:shadow-md ${
             isHighlighted
-              ? 'border-sky-500 ring-2 ring-sky-500/20'
+              ? 'border-sky-500 ring-2 ring-sky-500/25'
               : 'border-neutral-200 hover:border-neutral-400'
           }`}
         >
-          <div className={`h-1 w-full ${accent}`} />
+          <div className={`h-1.5 w-full ${accent}`} />
           <div className="p-3">
             <div className="flex items-start gap-2.5">
               <div className="w-8 h-8 rounded-lg bg-neutral-900 text-white text-[11px] font-bold flex items-center justify-center shrink-0">
@@ -328,23 +411,41 @@ export const OrgStructureTree: React.FC<OrgStructureTreeProps> = ({
           )}
         </div>
 
-        {/* Children Branch with Connector Lines */}
+        {/* Children Branch with True Orthogonal Tree Connectors */}
         {hasChildren && !isCollapsed && (
-          <div className="flex flex-col items-center w-full">
+          <div className="flex flex-col items-center">
             {/* Vertical stem down from parent */}
-            <div className="w-px h-5 bg-neutral-300" />
+            <div className="w-0.5 h-6 bg-neutral-300" />
 
-            {/* Sibling container — wraps cleanly to avoid horizontal overflow */}
-            <div className="relative flex flex-wrap justify-center gap-x-4 gap-y-5 pt-4 px-2 border-t border-neutral-300 rounded-t-xs">
-              {node.children.map((child) => (
-                <div
-                  key={child.employee.id}
-                  className="flex flex-col items-center relative"
-                >
-                  <div className="w-px h-4 bg-neutral-300 -mt-4 mb-0" />
-                  {renderDiagramNode(child)}
-                </div>
-              ))}
+            {/* Non-wrapping horizontal sibling row */}
+            <div className="flex flex-nowrap items-start">
+              {node.children.map((child, idx) => {
+                const isFirst = idx === 0;
+                const isLast = idx === node.children.length - 1;
+                const isOnly = node.children.length === 1;
+                return (
+                  <div
+                    key={child.employee.id}
+                    className="flex flex-col items-center relative px-3"
+                  >
+                    {/* Top horizontal connector + vertical drop to child */}
+                    <div className="relative w-full h-6 flex justify-center">
+                      {!isOnly && (
+                        <>
+                          {!isFirst && (
+                            <div className="absolute top-0 left-0 right-1/2 h-0.5 bg-neutral-300" />
+                          )}
+                          {!isLast && (
+                            <div className="absolute top-0 left-1/2 right-0 h-0.5 bg-neutral-300" />
+                          )}
+                        </>
+                      )}
+                      <div className="w-0.5 h-full bg-neutral-300" />
+                    </div>
+                    {renderDiagramNode(child)}
+                  </div>
+                );
+              })}
             </div>
           </div>
         )}
@@ -624,47 +725,139 @@ export const OrgStructureTree: React.FC<OrgStructureTreeProps> = ({
           </label>
         </div>
 
-        {/* Role Legend */}
-        <div className="px-5 py-2 bg-white border-b border-neutral-100 flex flex-wrap items-center gap-3 text-[11px] text-neutral-600">
-          <span className="font-bold text-neutral-500 uppercase tracking-wider text-[10px]">
-            Role Legend:
-          </span>
-          {[
-            { label: 'CEO', color: 'bg-neutral-900' },
-            { label: 'Admin', color: 'bg-sky-600' },
-            { label: 'Manager', color: 'bg-emerald-600' },
-            { label: 'Advisor', color: 'bg-amber-500' },
-            { label: 'Employee', color: 'bg-neutral-400' },
-            { label: 'Intern', color: 'bg-neutral-300' },
-          ].map((item) => (
-            <span key={item.label} className="inline-flex items-center gap-1.5">
-              <span className={`w-2.5 h-2.5 rounded-xs ${item.color}`} />
-              <span>{item.label}</span>
+        {/* Role Legend + Zoom Controls */}
+        <div className="px-5 py-2.5 bg-white border-b border-neutral-200 flex flex-wrap items-center justify-between gap-3 text-[11px] text-neutral-600">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="font-bold text-neutral-500 uppercase tracking-wider text-[10px]">
+              Role Legend:
             </span>
-          ))}
+            {[
+              { label: 'CEO', color: 'bg-neutral-900' },
+              { label: 'Admin', color: 'bg-sky-600' },
+              { label: 'Manager', color: 'bg-emerald-600' },
+              { label: 'Advisor', color: 'bg-amber-500' },
+              { label: 'Employee', color: 'bg-neutral-400' },
+              { label: 'Intern', color: 'bg-neutral-300' },
+            ].map((item) => (
+              <span key={item.label} className="inline-flex items-center gap-1.5">
+                <span className={`w-2.5 h-2.5 rounded-xs ${item.color}`} />
+                <span>{item.label}</span>
+              </span>
+            ))}
+          </div>
+
+          {viewMode === 'diagram' && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="hidden sm:inline-flex items-center gap-1 text-[10px] text-neutral-400 mr-1">
+                <Move className="w-3 h-3" />
+                Drag canvas or scroll • Ctrl+Scroll to zoom
+              </span>
+              <div className="inline-flex items-center rounded-lg border border-neutral-300 bg-neutral-50 p-0.5">
+                <button
+                  type="button"
+                  onClick={handleZoomOut}
+                  disabled={zoom <= 0.3}
+                  title="Zoom Out"
+                  className="p-1.5 rounded-md text-neutral-700 hover:bg-white disabled:opacity-40 cursor-pointer"
+                >
+                  <ZoomOut className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleZoomReset}
+                  title="Reset to 100%"
+                  className="px-2 py-1 text-[11px] font-mono font-bold text-neutral-800 hover:bg-white rounded-md cursor-pointer min-w-[48px] text-center"
+                >
+                  {Math.round(zoom * 100)}%
+                </button>
+                <button
+                  type="button"
+                  onClick={handleZoomIn}
+                  disabled={zoom >= 1.5}
+                  title="Zoom In"
+                  className="p-1.5 rounded-md text-neutral-700 hover:bg-white disabled:opacity-40 cursor-pointer"
+                >
+                  <ZoomIn className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <Button
+                size="xs"
+                variant="outline"
+                icon={<Scan className="w-3 h-3" />}
+                onClick={handleFitToScreen}
+              >
+                Fit
+              </Button>
+              <Button
+                size="xs"
+                variant="ghost"
+                icon={<RotateCcw className="w-3 h-3" />}
+                onClick={handleZoomReset}
+              >
+                100%
+              </Button>
+            </div>
+          )}
         </div>
 
-        {/* Tree Container */}
-        <div className="p-5 bg-neutral-50/40 min-h-[360px]">
-          {filteredRoots.length === 0 ? (
+        {/* Interactive 2D Scrollable & Zoomable Tree Canvas */}
+        {filteredRoots.length === 0 ? (
+          <div className="p-6">
             <EmptyState
               title="No Matching Employees in Organisation Tree"
               description="Adjust your search or department filter to view the reporting hierarchy."
             />
-          ) : viewMode === 'diagram' ? (
-            <div className="flex flex-col items-center gap-8">
-              {filteredRoots.map((root) => (
-                <div key={root.employee.id} className="w-full flex justify-center">
-                  {renderDiagramNode(root)}
-                </div>
-              ))}
+          </div>
+        ) : viewMode === 'diagram' ? (
+          <div
+            ref={viewportRef}
+            onMouseDown={handleCanvasMouseDown}
+            onMouseMove={handleCanvasMouseMove}
+            onMouseUp={handleCanvasMouseUp}
+            onMouseLeave={handleCanvasMouseUp}
+            onWheel={handleCanvasWheel}
+            className={`relative w-full h-[68vh] min-h-[520px] overflow-auto select-none ${
+              isPanning ? 'cursor-grabbing' : 'cursor-grab'
+            }`}
+            style={{
+              backgroundColor: '#f8fafc',
+              backgroundImage:
+                'radial-gradient(#cbd5e1 1px, transparent 1px)',
+              backgroundSize: '20px 20px',
+            }}
+          >
+            <div
+              className="p-10 min-w-full min-h-full flex justify-center"
+              style={{
+                width:
+                  contentSize.w > 0
+                    ? `${Math.max(contentSize.w * zoom + 80, 900)}px`
+                    : 'max-content',
+                height:
+                  contentSize.h > 0
+                    ? `${Math.max(contentSize.h * zoom + 80, 500)}px`
+                    : 'auto',
+              }}
+            >
+              <div
+                ref={treeContentRef}
+                className="w-max h-max flex flex-nowrap items-start gap-12"
+                style={{
+                  transform: `scale(${zoom})`,
+                  transformOrigin: 'top center',
+                }}
+              >
+                {filteredRoots.map((root) => renderDiagramNode(root))}
+              </div>
             </div>
-          ) : (
+          </div>
+        ) : (
+          <div className="p-5 bg-neutral-50/40 min-h-[360px]">
             <div className="space-y-2.5 max-w-4xl mx-auto">
               {filteredRoots.map(renderHierarchyNode)}
             </div>
-          )}
-        </div>
+          </div>
+        )}
       </Card>
 
       {/* Employee Quick Inspector Modal */}
