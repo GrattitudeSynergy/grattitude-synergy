@@ -22,6 +22,7 @@ import {
 } from '../../core/components/DesignSystem';
 import { FirestoreEngine } from '../../core/firebase/firebaseConfig';
 import { PermissionsService } from '../../core/services/permissionsService';
+import { STANDARD_DEPARTMENTS } from '../../core/seedData';
 import {
   PolicyEngine,
   formatDecimalHoursToHHMM,
@@ -152,10 +153,7 @@ export const AdminEmployeeMonitoring: React.FC<AdminEmployeeMonitoringProps> = (
       .sort((a, b) => a.name.localeCompare(b.name));
   }, [employees]);
 
-  const departments = useMemo(
-    () => Array.from(new Set(monitoredEmployees.map((e) => e.department))).sort(),
-    [monitoredEmployees]
-  );
+  const departments = [...STANDARD_DEPARTMENTS];
 
   const monitoringRows = useMemo(() => {
     return monitoredEmployees.map((emp) => {

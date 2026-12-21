@@ -26,7 +26,7 @@ import {
 import { FirestoreEngine, AuthEngine } from '../firebase/firebaseConfig';
 import { PermissionsService } from '../services/permissionsService';
 import { AuditService } from '../services/auditService';
-import { SEED_SHOWUP_POLICY } from '../seedData';
+import { SEED_SHOWUP_POLICY, STANDARD_DEPARTMENTS } from '../seedData';
 import { AddEmployeeModal } from './AddEmployeeModal';
 import { EmployeeFormBuilder } from './EmployeeFormBuilder';
 import { CompensationLockSettings } from './CompensationLockSettings';
@@ -106,7 +106,7 @@ export const EmployeeMasterList: React.FC<{
     };
   }, [canAccessGps]);
 
-  const departments = Array.from(new Set(employees.map((e) => e.department)));
+  const departments = [...STANDARD_DEPARTMENTS];
 
   const filteredEmployees = employees.filter((emp) => {
     const matchesSearch =

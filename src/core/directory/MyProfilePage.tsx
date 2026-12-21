@@ -1052,7 +1052,7 @@ export const MyProfilePage: React.FC<{
                 <select
                   id="profile-field-department"
                   disabled={!canEditProfile}
-                  value={department}
+                  value={STANDARD_DEPARTMENTS.includes(department as any) ? department : ''}
                   onChange={(e) => {
                     setDepartment(e.target.value);
                     setIsFormDirty(true);
@@ -1062,8 +1062,8 @@ export const MyProfilePage: React.FC<{
                   )}`}
                 >
                   {!STANDARD_DEPARTMENTS.includes(department as any) && (
-                    <option value={department}>
-                      {department ? `${department} (Current — Please update)` : 'Select Department'}
+                    <option value="" disabled>
+                      Select Department
                     </option>
                   )}
                   {STANDARD_DEPARTMENTS.map((dept) => (

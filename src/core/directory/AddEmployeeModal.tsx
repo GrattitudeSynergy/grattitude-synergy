@@ -94,7 +94,11 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
       setName(editingEmployee.name);
       setEmail(editingEmployee.email);
       setDesignation(editingEmployee.designation);
-      setDepartment(editingEmployee.department);
+      setDepartment(
+        STANDARD_DEPARTMENTS.includes(editingEmployee.department as any)
+          ? editingEmployee.department
+          : STANDARD_DEPARTMENTS[0]
+      );
       setLevel(editingEmployee.level);
       setRole(editingEmployee.role);
       setReportingManagerId(editingEmployee.reportingManagerId || '');
@@ -324,7 +328,6 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
   };
 
   const customFields = formFields.filter((f) => !f.isSystem);
-  const deptField = formFields.find((f) => f.key === 'department');
 
   return (
     <Modal
@@ -562,15 +565,11 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
                 Department *
               </label>
               <select
-                value={department}
+                value={STANDARD_DEPARTMENTS.includes(department as any) ? department : STANDARD_DEPARTMENTS[0]}
                 onChange={(e) => setDepartment(e.target.value)}
                 className="w-full px-3 py-2 text-xs border border-neutral-300 rounded-lg bg-white"
               >
-                {(
-                  deptField?.options && deptField.options.length > 0
-                    ? deptField.options
-                    : [...STANDARD_DEPARTMENTS]
-                ).map((opt) => (
+                {STANDARD_DEPARTMENTS.map((opt) => (
                   <option key={opt} value={opt}>
                     {opt}
                   </option>
