@@ -74,6 +74,24 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
   const [mustChangePassword, setMustChangePassword] = useState(true);
   const [customValues, setCustomValues] = useState<Record<string, any>>({});
 
+  // Personal, Employment, Bank & Statutory Fields (fully editable by Admin)
+  const [phone, setPhone] = useState('');
+  const [dateOfBirth, setDateOfBirth] = useState('');
+  const [address, setAddress] = useState('');
+  const [emergencyContactName, setEmergencyContactName] = useState('');
+  const [emergencyContactPhone, setEmergencyContactPhone] = useState('');
+  const [workLocation, setWorkLocation] = useState('');
+  const [probationPeriodMonths, setProbationPeriodMonths] = useState<number>(3);
+  const [noticePeriodDays, setNoticePeriodDays] = useState<number>(30);
+  const [bankName, setBankName] = useState('');
+  const [accountNumber, setAccountNumber] = useState('');
+  const [ifscCode, setIfscCode] = useState('');
+  const [branchName, setBranchName] = useState('');
+  const [panNumber, setPanNumber] = useState('');
+  const [aadhaarNumber, setAadhaarNumber] = useState('');
+  const [uanNumber, setUanNumber] = useState('');
+  const [passportNumber, setPassportNumber] = useState('');
+
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -109,6 +127,22 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
       setIsAccountsStaff(Boolean(editingEmployee.isAccountsStaff));
       setMustChangePassword(Boolean(editingEmployee.mustChangePassword));
       setCustomValues(editingEmployee.customAttributes || {});
+      setPhone(editingEmployee.personal?.phone || '');
+      setDateOfBirth(editingEmployee.personal?.dateOfBirth || '');
+      setAddress(editingEmployee.personal?.address || '');
+      setEmergencyContactName(editingEmployee.personal?.emergencyContactName || '');
+      setEmergencyContactPhone(editingEmployee.personal?.emergencyContactPhone || '');
+      setWorkLocation(editingEmployee.employment?.workLocation || '');
+      setProbationPeriodMonths(editingEmployee.employment?.probationPeriodMonths ?? 3);
+      setNoticePeriodDays(editingEmployee.employment?.noticePeriodDays ?? 30);
+      setBankName(editingEmployee.bank?.bankName || '');
+      setAccountNumber(editingEmployee.bank?.accountNumber || '');
+      setIfscCode(editingEmployee.bank?.ifscCode || '');
+      setBranchName(editingEmployee.bank?.branchName || '');
+      setPanNumber(editingEmployee.legalIdentity?.panNumber || '');
+      setAadhaarNumber(editingEmployee.legalIdentity?.aadhaarNumber || '');
+      setUanNumber(editingEmployee.legalIdentity?.uanNumber || '');
+      setPassportNumber(editingEmployee.legalIdentity?.passportNumber || '');
     } else {
       if (isOpen) {
         void synchronizeWithCentralDatabase();
@@ -129,6 +163,22 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
       setIsAccountsStaff(false);
       setMustChangePassword(true);
       setCustomValues({});
+      setPhone('');
+      setDateOfBirth('');
+      setAddress('');
+      setEmergencyContactName('');
+      setEmergencyContactPhone('');
+      setWorkLocation('Pune HQ');
+      setProbationPeriodMonths(3);
+      setNoticePeriodDays(30);
+      setBankName('');
+      setAccountNumber('');
+      setIfscCode('');
+      setBranchName('');
+      setPanNumber('');
+      setAadhaarNumber('');
+      setUanNumber('');
+      setPassportNumber('');
     }
     setError('');
   }, [editingEmployee, isOpen, allEmployees.length]);
@@ -181,9 +231,44 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
     try {
       await synchronizeWithCentralDatabase();
       if (editingEmployee) {
+        const cleanEcode = ecode.trim().toUpperCase();
+        const latestEmployees = await FirestoreEngine.getCollection<Employee>('employees');
+        if (
+          latestEmployees.some(
+            (emp) =>
+              emp.id !== editingEmployee.id &&
+              emp.ecode.trim().toUpperCase() === cleanEcode
+          )
+        ) {
+          setError(`Employee Code "${cleanEcode}" is already assigned to another employee.`);
+          setSaving(false);
+          return;
+        }
+        if (
+          latestEmployees.some(
+            (emp) =>
+              emp.id !== editingEmployee.id &&
+              normalizeIdentifier(emp.email) === normalizedEmail
+          )
+        ) {
+          setError(`Official Email "${normalizedEmail}" is already assigned to another employee.`);
+          setSaving(false);
+          return;
+        }
+
+        // Sync login credentials if email changed
+        if (normalizeIdentifier(editingEmployee.email) !== normalizedEmail) {
+          await AuthEngine.updateEmployeeEmail(
+            editingEmployee.id,
+            editingEmployee.email,
+            normalizedEmail,
+            editingEmployee.passwordHash
+          );
+        }
+
         const updatedEmp: Employee = {
           ...editingEmployee,
-          ecode: ecode.trim().toUpperCase(),
+          ecode: cleanEcode,
           name: name.trim(),
           email: normalizedEmail,
           designation: designation.trim(),
@@ -201,6 +286,34 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
           updatedAt: new Date().toISOString(),
           isCloudRecovered: false,
           customAttributes: customValues,
+          personal: {
+            ...editingEmployee.personal,
+            phone: phone.trim(),
+            dateOfBirth: dateOfBirth.trim() || undefined,
+            address: address.trim(),
+            emergencyContactName: emergencyContactName.trim(),
+            emergencyContactPhone: emergencyContactPhone.trim(),
+          },
+          employment: {
+            ...editingEmployee.employment,
+            workLocation: workLocation.trim(),
+            probationPeriodMonths: Number(probationPeriodMonths) || 0,
+            noticePeriodDays: Number(noticePeriodDays) || 0,
+          },
+          bank: {
+            ...editingEmployee.bank,
+            bankName: bankName.trim(),
+            accountNumber: accountNumber.trim(),
+            ifscCode: ifscCode.trim().toUpperCase(),
+            branchName: branchName.trim(),
+          },
+          legalIdentity: {
+            ...editingEmployee.legalIdentity,
+            panNumber: panNumber.trim().toUpperCase(),
+            aadhaarNumber: aadhaarNumber.trim(),
+            uanNumber: uanNumber.trim() || undefined,
+            passportNumber: passportNumber.trim().toUpperCase() || undefined,
+          },
         };
 
         await FirestoreEngine.setDocument('employees', editingEmployee.id, updatedEmp);
@@ -209,7 +322,7 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
           actor: currentAdmin,
           targetId: editingEmployee.id,
           targetType: 'Employee',
-          details: `Updated employee profile for ${updatedEmp.name} (${updatedEmp.ecode}), Level ${updatedEmp.level}, Role ${updatedEmp.role}.`,
+          details: `Updated employee profile for ${updatedEmp.name} (${updatedEmp.ecode}, ${updatedEmp.email}), Dept: ${updatedEmp.department}, Level ${updatedEmp.level}, Role ${updatedEmp.role}.`,
         });
         showToast('success', 'Employee Updated', `${updatedEmp.name} (${updatedEmp.ecode}) saved.`);
         onClose();
@@ -253,27 +366,28 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
         isCloudRecovered: false,
         customAttributes: customValues,
         personal: {
-          address: '',
-          emergencyContactName: '',
-          emergencyContactPhone: '',
-          phone: '',
+          address: address.trim(),
+          emergencyContactName: emergencyContactName.trim(),
+          emergencyContactPhone: emergencyContactPhone.trim(),
+          phone: phone.trim(),
+          dateOfBirth: dateOfBirth.trim() || undefined,
         },
         employment: {
-          workLocation: 'Bengaluru HQ',
-          probationPeriodMonths: level === 0 ? 6 : 3,
-          noticePeriodDays: level >= 4 ? 60 : 30,
+          workLocation: workLocation.trim() || 'Pune HQ',
+          probationPeriodMonths: Number(probationPeriodMonths) || (level === 0 ? 6 : 3),
+          noticePeriodDays: Number(noticePeriodDays) || (level >= 4 ? 60 : 30),
         },
         bank: {
-          accountNumber: '',
-          bankName: '',
-          ifscCode: '',
-          branchName: '',
+          accountNumber: accountNumber.trim(),
+          bankName: bankName.trim(),
+          ifscCode: ifscCode.trim().toUpperCase(),
+          branchName: branchName.trim(),
         },
         legalIdentity: {
-          panNumber: '',
-          aadhaarNumber: '',
-          uanNumber: '',
-          passportNumber: '',
+          panNumber: panNumber.trim().toUpperCase(),
+          aadhaarNumber: aadhaarNumber.trim(),
+          uanNumber: uanNumber.trim(),
+          passportNumber: passportNumber.trim().toUpperCase(),
         },
       };
 
@@ -466,10 +580,9 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
               <input
                 type="text"
                 required
-                disabled={Boolean(editingEmployee)}
                 value={ecode}
                 onChange={(e) => setEcode(e.target.value)}
-                className="w-full px-3 py-2 text-xs font-mono border border-neutral-300 rounded-lg disabled:bg-neutral-100"
+                className="w-full px-3 py-2 text-xs font-mono border border-neutral-300 rounded-lg bg-white"
               />
             </div>
 
@@ -494,11 +607,10 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
               <input
                 type="text"
                 required
-                disabled={Boolean(editingEmployee)}
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="firstname.lastname or firstname.lastname@grattitude.in"
-                className="w-full px-3 py-2 text-xs border border-neutral-300 rounded-lg disabled:bg-neutral-100"
+                className="w-full px-3 py-2 text-xs border border-neutral-300 rounded-lg bg-white"
               />
               {email && !email.includes('@') && (
                 <span className="text-[10px] font-mono text-sky-700">
@@ -719,6 +831,218 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
                 </div>
               </div>
             </label>
+          </div>
+        </div>
+
+        {/* SECTION 4: PERSONAL, EMPLOYMENT TERMS, BANK & STATUTORY */}
+        <div className="space-y-4">
+          <div>
+            <h4 className="text-xs font-bold uppercase tracking-wider text-neutral-500 border-b border-neutral-200 pb-1.5 mb-3">
+              4. Personal, Contact &amp; Employment Terms
+            </h4>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div>
+                <label className="block text-xs font-bold text-neutral-700 mb-1">
+                  Primary Phone
+                </label>
+                <input
+                  type="text"
+                  value={phone}
+                  onChange={(e) => setPhone(e.target.value)}
+                  placeholder="e.g. 9876543210"
+                  className="w-full px-3 py-2 text-xs font-mono border border-neutral-300 rounded-lg bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-neutral-700 mb-1">
+                  Date of Birth
+                </label>
+                <input
+                  type="date"
+                  value={dateOfBirth}
+                  onChange={(e) => setDateOfBirth(e.target.value)}
+                  className="w-full px-3 py-2 text-xs border border-neutral-300 rounded-lg bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-neutral-700 mb-1">
+                  Primary Work Location
+                </label>
+                <input
+                  type="text"
+                  value={workLocation}
+                  onChange={(e) => setWorkLocation(e.target.value)}
+                  placeholder="e.g. Pune HQ, Hybrid, Remote"
+                  className="w-full px-3 py-2 text-xs border border-neutral-300 rounded-lg bg-white"
+                />
+              </div>
+              <div className="sm:col-span-3">
+                <label className="block text-xs font-bold text-neutral-700 mb-1">
+                  Residential Address
+                </label>
+                <input
+                  type="text"
+                  value={address}
+                  onChange={(e) => setAddress(e.target.value)}
+                  placeholder="Full residential address"
+                  className="w-full px-3 py-2 text-xs border border-neutral-300 rounded-lg bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-neutral-700 mb-1">
+                  Emergency Contact Name
+                </label>
+                <input
+                  type="text"
+                  value={emergencyContactName}
+                  onChange={(e) => setEmergencyContactName(e.target.value)}
+                  placeholder="Emergency contact full name"
+                  className="w-full px-3 py-2 text-xs border border-neutral-300 rounded-lg bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-neutral-700 mb-1">
+                  Emergency Contact Phone
+                </label>
+                <input
+                  type="text"
+                  value={emergencyContactPhone}
+                  onChange={(e) => setEmergencyContactPhone(e.target.value)}
+                  placeholder="Emergency phone number"
+                  className="w-full px-3 py-2 text-xs font-mono border border-neutral-300 rounded-lg bg-white"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-xs font-bold text-neutral-700 mb-1">
+                    Probation (Mo)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={probationPeriodMonths}
+                    onChange={(e) => setProbationPeriodMonths(Number(e.target.value))}
+                    className="w-full px-3 py-2 text-xs font-mono border border-neutral-300 rounded-lg bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-neutral-700 mb-1">
+                    Notice (Days)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={noticePeriodDays}
+                    onChange={(e) => setNoticePeriodDays(Number(e.target.value))}
+                    className="w-full px-3 py-2 text-xs font-mono border border-neutral-300 rounded-lg bg-white"
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <h4 className="text-xs font-bold uppercase tracking-wider text-neutral-500 border-b border-neutral-200 pb-1.5 mb-3">
+              5. Bank &amp; Statutory Identifiers
+            </h4>
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+              <div>
+                <label className="block text-xs font-bold text-neutral-700 mb-1">
+                  Bank Name
+                </label>
+                <input
+                  type="text"
+                  value={bankName}
+                  onChange={(e) => setBankName(e.target.value)}
+                  placeholder="e.g. HDFC Bank"
+                  className="w-full px-3 py-2 text-xs border border-neutral-300 rounded-lg bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-neutral-700 mb-1">
+                  Account Number
+                </label>
+                <input
+                  type="text"
+                  value={accountNumber}
+                  onChange={(e) => setAccountNumber(e.target.value)}
+                  placeholder="Account number"
+                  className="w-full px-3 py-2 text-xs font-mono border border-neutral-300 rounded-lg bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-neutral-700 mb-1">
+                  IFSC Code
+                </label>
+                <input
+                  type="text"
+                  value={ifscCode}
+                  onChange={(e) => setIfscCode(e.target.value)}
+                  placeholder="e.g. HDFC0001234"
+                  className="w-full px-3 py-2 text-xs font-mono uppercase border border-neutral-300 rounded-lg bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-neutral-700 mb-1">
+                  Branch Name
+                </label>
+                <input
+                  type="text"
+                  value={branchName}
+                  onChange={(e) => setBranchName(e.target.value)}
+                  placeholder="Branch name"
+                  className="w-full px-3 py-2 text-xs border border-neutral-300 rounded-lg bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-neutral-700 mb-1">
+                  PAN Number
+                </label>
+                <input
+                  type="text"
+                  value={panNumber}
+                  onChange={(e) => setPanNumber(e.target.value)}
+                  placeholder="ABCDE1234F"
+                  className="w-full px-3 py-2 text-xs font-mono uppercase border border-neutral-300 rounded-lg bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-neutral-700 mb-1">
+                  Aadhaar Number
+                </label>
+                <input
+                  type="text"
+                  value={aadhaarNumber}
+                  onChange={(e) => setAadhaarNumber(e.target.value)}
+                  placeholder="12-digit Aadhaar"
+                  className="w-full px-3 py-2 text-xs font-mono border border-neutral-300 rounded-lg bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-neutral-700 mb-1">
+                  UAN Number
+                </label>
+                <input
+                  type="text"
+                  value={uanNumber}
+                  onChange={(e) => setUanNumber(e.target.value)}
+                  placeholder="PF UAN"
+                  className="w-full px-3 py-2 text-xs font-mono border border-neutral-300 rounded-lg bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-neutral-700 mb-1">
+                  Passport Number
+                </label>
+                <input
+                  type="text"
+                  value={passportNumber}
+                  onChange={(e) => setPassportNumber(e.target.value)}
+                  placeholder="Optional"
+                  className="w-full px-3 py-2 text-xs font-mono uppercase border border-neutral-300 rounded-lg bg-white"
+                />
+              </div>
+            </div>
           </div>
         </div>
 

@@ -3542,6 +3542,50 @@ export const AuthEngine = {
     return { uid: createdUid, email: normalizedEmail };
   },
 
+  async updateEmployeeEmail(
+    uid: string,
+    oldEmail: string,
+    newEmail: string,
+    fallbackPassword?: string
+  ): Promise<void> {
+    const oldKey = normalizeIdentifier(oldEmail);
+    const newKey = normalizeIdentifier(newEmail);
+    if (!newKey || oldKey === newKey) return;
+
+    const accounts = getStoredAccounts();
+    const existingAtNew = accounts[newKey];
+    if (existingAtNew && existingAtNew.uid !== uid) {
+      throw new Error(`Email "${newKey}" is already registered to another account.`);
+    }
+
+    const existingAtOld =
+      accounts[oldKey] ||
+      Object.values(accounts).find((acc) => acc.uid === uid);
+
+    const updatedRecord: AuthAccountRecord = {
+      uid,
+      email: newKey,
+      passwordHash:
+        existingAtOld?.passwordHash || fallbackPassword || 'Welcome@123',
+      createdAt: existingAtOld?.createdAt || new Date().toISOString(),
+    };
+
+    if (oldKey && accounts[oldKey]) {
+      delete accounts[oldKey];
+    }
+    accounts[newKey] = updatedRecord;
+    saveStoredAccounts(accounts);
+
+    await pushAuthAccountToCentralServer(newKey, updatedRecord);
+    if (oldKey && oldKey !== newKey) {
+      await pushDocMutationToCentralServer(
+        'delete',
+        SUPABASE_AUTH_COLLECTION,
+        oldKey
+      );
+    }
+  },
+
   ensureBootstrapAdminAuth(
     uid: string,
     email: string,
