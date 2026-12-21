@@ -928,23 +928,6 @@ export const SEED_DEFAULT_FORM_FIELDS: DynamicFormField[] = [
     order: 5,
   },
   {
-    id: 'fld_vertical',
-    key: 'vertical',
-    label: 'Business Vertical',
-    section: 'Job Details',
-    type: 'select',
-    required: true,
-    options: [
-      'Enterprise SaaS',
-      'Cloud & Platform',
-      'Growth & Revenue',
-      'Corporate Shared Services',
-      'Strategic Advisory',
-    ],
-    isSystem: true,
-    order: 6,
-  },
-  {
     id: 'fld_doj',
     key: 'dateOfJoining',
     label: 'Date of Joining',

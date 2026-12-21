@@ -15,7 +15,7 @@ export interface Employee {
   email: string; // Official email
   designation: string;
   department: string;
-  vertical: string;
+  vertical?: string;
   level: number; // 0 (Intern) to 5 (Admin/CEO/Advisor)
   role: CorporateRole;
   reportingManagerId: string;

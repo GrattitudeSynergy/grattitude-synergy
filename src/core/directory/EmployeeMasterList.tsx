@@ -411,7 +411,7 @@ export const EmployeeMasterList: React.FC<{
               headers={[
                 'E-Code & Identity',
                 'Role & Hierarchy',
-                'Department & Vertical',
+                'Department',
                 'Reporting Manager',
                 'Access & Status',
                 ...(isAdmin ? ['Admin Controls'] : []),
@@ -452,9 +452,6 @@ export const EmployeeMasterList: React.FC<{
                     <td className="px-4 py-3 text-xs">
                       <div className="font-semibold text-neutral-800">
                         {emp.department}
-                      </div>
-                      <div className="text-neutral-500 text-[11px]">
-                        {emp.vertical}
                       </div>
                     </td>
 

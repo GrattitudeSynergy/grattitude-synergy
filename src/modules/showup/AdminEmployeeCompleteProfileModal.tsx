@@ -525,12 +525,6 @@ export const AdminEmployeeCompleteProfileModal: React.FC<
                   <span className="font-semibold text-neutral-800">{employee.designation}</span>
                   <span>•</span>
                   <span>{employee.department}</span>
-                  {employee.vertical && (
-                    <>
-                      <span>•</span>
-                      <span>{employee.vertical}</span>
-                    </>
-                  )}
                   <span>•</span>
                   <span className="font-mono text-neutral-500">{employee.email}</span>
                   {employee.personal?.phone && (
@@ -713,7 +707,6 @@ export const AdminEmployeeCompleteProfileModal: React.FC<
                   </h3>
                   <InfoRow label="Department" value={employee.department} />
                   <InfoRow label="Designation" value={employee.designation} />
-                  <InfoRow label="Vertical" value={employee.vertical} />
                   <InfoRow label="Date of Joining" value={employee.dateOfJoining} mono />
                   <InfoRow
                     label="Reporting Manager"

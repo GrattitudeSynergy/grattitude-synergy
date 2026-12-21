@@ -10,7 +10,7 @@ import {
 import { PermissionsService } from '../services/permissionsService';
 import { AuditService } from '../services/auditService';
 import { NotificationService } from '../services/notificationService';
-import { SEED_DEFAULT_FORM_FIELDS } from '../seedData';
+import { SEED_DEFAULT_FORM_FIELDS, STANDARD_DEPARTMENTS } from '../seedData';
 import type {
   Employee,
   CorporateRole,
@@ -60,8 +60,7 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
   const [email, setEmail] = useState('');
   const [tempPassword, setTempPassword] = useState('Welcome@123');
   const [designation, setDesignation] = useState('');
-  const [department, setDepartment] = useState('Engineering');
-  const [vertical, setVertical] = useState('Enterprise SaaS');
+  const [department, setDepartment] = useState<string>(STANDARD_DEPARTMENTS[0]);
   const [level, setLevel] = useState<number>(3);
   const [role, setRole] = useState<CorporateRole>('Employee');
   const [reportingManagerId, setReportingManagerId] = useState<string>('EMP-001');
@@ -96,7 +95,6 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
       setEmail(editingEmployee.email);
       setDesignation(editingEmployee.designation);
       setDepartment(editingEmployee.department);
-      setVertical(editingEmployee.vertical);
       setLevel(editingEmployee.level);
       setRole(editingEmployee.role);
       setReportingManagerId(editingEmployee.reportingManagerId || '');
@@ -116,8 +114,7 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
       setEmail('');
       setTempPassword('Welcome@123');
       setDesignation('');
-      setDepartment('Engineering');
-      setVertical('Enterprise SaaS');
+      setDepartment(STANDARD_DEPARTMENTS[0]);
       setLevel(3);
       setRole('Employee');
       setReportingManagerId('EMP-001');
@@ -187,7 +184,6 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
           email: normalizedEmail,
           designation: designation.trim(),
           department,
-          vertical,
           level,
           role,
           reportingManagerId,
@@ -238,7 +234,6 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
         email: createdAuth.email,
         designation: designation.trim(),
         department,
-        vertical,
         level,
         role,
         reportingManagerId,
@@ -330,7 +325,6 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
 
   const customFields = formFields.filter((f) => !f.isSystem);
   const deptField = formFields.find((f) => f.key === 'department');
-  const vertField = formFields.find((f) => f.key === 'vertical');
 
   return (
     <Modal
@@ -573,40 +567,9 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
                 className="w-full px-3 py-2 text-xs border border-neutral-300 rounded-lg bg-white"
               >
                 {(
-                  deptField?.options || [
-                    'Engineering',
-                    'Marketing',
-                    'Operations',
-                    'Business Development',
-                    'Finance & Accounts',
-                    'Human Resources',
-                    'Executive Administration',
-                  ]
-                ).map((opt) => (
-                  <option key={opt} value={opt}>
-                    {opt}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-neutral-700 mb-1">
-                Business Vertical *
-              </label>
-              <select
-                value={vertical}
-                onChange={(e) => setVertical(e.target.value)}
-                className="w-full px-3 py-2 text-xs border border-neutral-300 rounded-lg bg-white"
-              >
-                {(
-                  vertField?.options || [
-                    'Enterprise SaaS',
-                    'Cloud & Platform',
-                    'Growth & Revenue',
-                    'Corporate Shared Services',
-                    'Strategic Advisory',
-                  ]
+                  deptField?.options && deptField.options.length > 0
+                    ? deptField.options
+                    : [...STANDARD_DEPARTMENTS]
                 ).map((opt) => (
                   <option key={opt} value={opt}>
                     {opt}

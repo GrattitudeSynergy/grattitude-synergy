@@ -679,8 +679,7 @@ export const MyProfilePage: React.FC<{
                 </Badge>
               </div>
               <p className="text-xs text-neutral-600 mt-1">
-                {targetEmployee.designation} • {targetEmployee.department} (
-                {targetEmployee.vertical})
+                {targetEmployee.designation} • {targetEmployee.department}
               </p>
               <p className="text-xs font-mono text-neutral-500 mt-0.5">
                 {targetEmployee.email}
@@ -999,10 +998,10 @@ export const MyProfilePage: React.FC<{
                 )}`}
               >
                 <div className="text-[11px] text-neutral-500">
-                  Designation &amp; Vertical
+                  Designation
                 </div>
                 <div className="text-sm font-bold text-neutral-900 mt-0.5">
-                  {targetEmployee.designation} • {targetEmployee.vertical}
+                  {targetEmployee.designation}
                 </div>
               </div>
               <div className="p-3 bg-sky-50/70 border border-sky-200 rounded-lg">
