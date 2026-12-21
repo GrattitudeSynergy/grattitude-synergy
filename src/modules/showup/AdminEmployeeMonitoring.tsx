@@ -8,7 +8,6 @@ import {
   ShieldAlert,
   Calendar,
   Clock,
-  FileText,
   UserCheck,
 } from 'lucide-react';
 import {
@@ -16,7 +15,6 @@ import {
   Button,
   Badge,
   Table,
-  Modal,
   EmptyState,
 } from '../../core/components/DesignSystem';
 import { FirestoreEngine } from '../../core/firebase/firebaseConfig';
@@ -24,9 +22,8 @@ import { PermissionsService } from '../../core/services/permissionsService';
 import {
   PolicyEngine,
   formatDecimalHoursToHHMM,
-  formatDurationMsToHHMM,
-  getRecordNetDurationMs,
 } from './policyEngine';
+import { AdminEmployeeCompleteProfileModal } from './AdminEmployeeCompleteProfileModal';
 import type {
   Employee,
   ShowupAttendanceRecord,
@@ -259,6 +256,9 @@ export const AdminEmployeeMonitoring: React.FC<AdminEmployeeMonitoringProps> = (
         elAvailable: leaveSummary.el.available,
         clAvailable: leaveSummary.csl.available,
         alAfterDeduction,
+        lateMarksRecorded: leaveSummary.csl.lateMarksCount,
+        cslPendingDeduction: leaveSummary.csl.pendingLateMarkDeductions,
+        cslApprovedDeduction: leaveSummary.csl.lateMarkDeductions,
         leaveAvailedDays,
         pendingLeaveCount,
         empLeaves,
@@ -453,6 +453,7 @@ export const AdminEmployeeMonitoring: React.FC<AdminEmployeeMonitoringProps> = (
               'Leave Balances (EL / CL / AL)',
               'Leave Availed',
               `Attendance (${monthFilter || 'All Time'})`,
+              'Late Marks & CSL Deduction',
               'Full Profile',
             ]}
           >
@@ -550,6 +551,27 @@ export const AdminEmployeeMonitoring: React.FC<AdminEmployeeMonitoringProps> = (
                   </div>
                 </td>
 
+                <td className="px-3 py-3 text-xs">
+                  <div className="text-neutral-700 whitespace-nowrap">
+                    Late Marks Recorded:{' '}
+                    <strong className="font-mono text-amber-700">
+                      {row.lateMarksRecorded}
+                    </strong>
+                  </div>
+                  <div className="text-[11px] text-neutral-600 mt-0.5 whitespace-nowrap">
+                    CSL Pending:{' '}
+                    <strong className="font-mono text-amber-700">
+                      {row.cslPendingDeduction} day(s)
+                    </strong>
+                  </div>
+                  <div className="text-[11px] text-neutral-600 mt-0.5 whitespace-nowrap">
+                    CSL Deducted (Approved):{' '}
+                    <strong className="font-mono text-rose-700">
+                      {row.cslApprovedDeduction} day(s)
+                    </strong>
+                  </div>
+                </td>
+
                 <td className="px-3 py-3">
                   <Button
                     size="xs"
@@ -566,231 +588,19 @@ export const AdminEmployeeMonitoring: React.FC<AdminEmployeeMonitoringProps> = (
         )}
       </Card>
 
-      {/* COMPLETE EMPLOYEE PROFILE INSPECTOR MODAL */}
-      <Modal
+      {/* COMPLETE ADMIN-ONLY 360° EMPLOYEE PROFILE MODAL */}
+      <AdminEmployeeCompleteProfileModal
         isOpen={Boolean(inspectedRow)}
         onClose={() => setInspectEmpId(null)}
-        size="2xl"
-        title={
-          inspectedRow
-            ? `Employee Complete Profile & Status — ${inspectedRow.emp.name} (${inspectedRow.emp.ecode})`
-            : 'Employee Profile'
-        }
-        subtitle="Admin Monitoring Inspector: Profile completion status, missing fields, leave balances & history, and attendance records."
-      >
-        {inspectedRow && (
-          <div className="space-y-5">
-            {/* 1. Profile Completion Banner */}
-            <div
-              className={`p-4 rounded-xl border ${
-                inspectedRow.profile.isComplete
-                  ? 'bg-emerald-50 border-emerald-200'
-                  : 'bg-amber-50 border-amber-200'
-              }`}
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-xs font-extrabold text-neutral-900">
-                  Profile Completion: {inspectedRow.profile.percent}% (
-                  {inspectedRow.profile.completedCount}/
-                  {inspectedRow.profile.totalCount} fields completed)
-                </div>
-                <Badge
-                  variant={
-                    inspectedRow.profile.isComplete ? 'success' : 'warning'
-                  }
-                >
-                  {inspectedRow.profile.isComplete
-                    ? 'Profile Complete'
-                    : `${inspectedRow.profile.missingFields.length} Missing Field(s)`}
-                </Badge>
-              </div>
-              {inspectedRow.profile.missingFields.length > 0 && (
-                <div className="mt-2 flex flex-wrap gap-1.5">
-                  {inspectedRow.profile.missingFields.map((field) => (
-                    <span
-                      key={field}
-                      className="px-2 py-0.5 text-[11px] font-bold bg-white border border-amber-300 text-amber-900 rounded-md"
-                    >
-                      Missing: {field}
-                    </span>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {/* 2. Employee Details Grid */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-              <div className="p-3.5 bg-neutral-50 border border-neutral-200 rounded-xl space-y-1">
-                <div className="font-extrabold text-neutral-900 mb-1.5">
-                  Identity &amp; Employment Details
-                </div>
-                <div>
-                  <span className="text-neutral-500">Email:</span>{' '}
-                  <strong>{inspectedRow.emp.email}</strong>
-                </div>
-                <div>
-                  <span className="text-neutral-500">Role / Level:</span>{' '}
-                  <strong>
-                    {inspectedRow.emp.role} (L{inspectedRow.emp.level})
-                  </strong>
-                </div>
-                <div>
-                  <span className="text-neutral-500">Designation / Dept:</span>{' '}
-                  <strong>
-                    {inspectedRow.emp.designation} • {inspectedRow.emp.department}
-                  </strong>
-                </div>
-                <div>
-                  <span className="text-neutral-500">Date of Joining:</span>{' '}
-                  <strong className="font-mono">
-                    {inspectedRow.emp.dateOfJoining || 'Missing'}
-                  </strong>
-                </div>
-                <div>
-                  <span className="text-neutral-500">Reporting Manager:</span>{' '}
-                  <strong className="font-mono">
-                    {inspectedRow.emp.reportingManagerId || 'Missing'}
-                  </strong>
-                </div>
-                <div>
-                  <span className="text-neutral-500">Work Location:</span>{' '}
-                  <strong>
-                    {inspectedRow.emp.employment?.workLocation || 'Missing'}
-                  </strong>
-                </div>
-              </div>
-
-              <div className="p-3.5 bg-neutral-50 border border-neutral-200 rounded-xl space-y-1">
-                <div className="font-extrabold text-neutral-900 mb-1.5">
-                  Personal, Bank &amp; Statutory Info
-                </div>
-                <div>
-                  <span className="text-neutral-500">Phone:</span>{' '}
-                  <strong>{inspectedRow.emp.personal?.phone || 'Missing'}</strong>
-                </div>
-                <div>
-                  <span className="text-neutral-500">DOB:</span>{' '}
-                  <strong>
-                    {inspectedRow.emp.personal?.dateOfBirth || 'Missing'}
-                  </strong>
-                </div>
-                <div>
-                  <span className="text-neutral-500">Address:</span>{' '}
-                  <strong>
-                    {inspectedRow.emp.personal?.address || 'Missing'}
-                  </strong>
-                </div>
-                <div>
-                  <span className="text-neutral-500">Bank / Acc No:</span>{' '}
-                  <strong className="font-mono">
-                    {inspectedRow.emp.bank?.bankName || 'Missing'} /{' '}
-                    {inspectedRow.emp.bank?.accountNumber || 'Missing'}
-                  </strong>
-                </div>
-                <div>
-                  <span className="text-neutral-500">PAN / Aadhaar:</span>{' '}
-                  <strong className="font-mono">
-                    {inspectedRow.emp.legalIdentity?.panNumber || 'Missing'} /{' '}
-                    {inspectedRow.emp.legalIdentity?.aadhaarNumber || 'Missing'}
-                  </strong>
-                </div>
-                <div>
-                  <span className="text-neutral-500">Employee Documents:</span>{' '}
-                  <strong className="inline-flex items-center gap-1 text-sky-700">
-                    <FileText className="w-3 h-3" /> {inspectedRow.empDocs.length}{' '}
-                    accessible file(s)
-                  </strong>
-                </div>
-              </div>
-            </div>
-
-            {/* 3. Leave & Attendance Summary Cards */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-              <div className="p-3 bg-sky-50 border border-sky-200 rounded-xl">
-                <div className="text-sky-700 font-bold">EL Balance</div>
-                <div className="text-lg font-mono font-extrabold text-sky-950">
-                  {inspectedRow.elAvailable} d
-                </div>
-              </div>
-              <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl">
-                <div className="text-emerald-700 font-bold">CL / CSL Balance</div>
-                <div className="text-lg font-mono font-extrabold text-emerald-950">
-                  {inspectedRow.clAvailable} d
-                </div>
-              </div>
-              <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl">
-                <div className="text-amber-700 font-bold">
-                  AL (After Deduction)
-                </div>
-                <div className="text-lg font-mono font-extrabold text-amber-950">
-                  {inspectedRow.alAfterDeduction} d
-                </div>
-              </div>
-              <div className="p-3 bg-neutral-50 border border-neutral-200 rounded-xl">
-                <div className="text-neutral-600 font-bold">
-                  Present / Absent / Late
-                </div>
-                <div className="text-sm font-mono font-extrabold text-neutral-900 mt-1">
-                  {inspectedRow.presentDays}P / {inspectedRow.absentDays}A /{' '}
-                  {inspectedRow.lateMarks}L
-                </div>
-              </div>
-            </div>
-
-            {/* 4. Recent Attendance Records */}
-            <div>
-              <div className="text-xs font-bold uppercase text-neutral-600 mb-2">
-                Recent Attendance Records ({inspectedRow.empAttendance.length})
-              </div>
-              {inspectedRow.empAttendance.length === 0 ? (
-                <div className="text-xs text-neutral-500 p-3 bg-neutral-50 rounded-lg border border-neutral-200">
-                  No attendance records found for the selected period.
-                </div>
-              ) : (
-                <Table
-                  headers={[
-                    'Date',
-                    'Status',
-                    'Total Hours',
-                    'Late',
-                    'Location Status',
-                  ]}
-                >
-                  {inspectedRow.empAttendance.slice(0, 10).map((att) => (
-                    <tr key={att.id}>
-                      <td className="px-3 py-2 text-xs font-mono font-bold">
-                        {att.date}
-                      </td>
-                      <td className="px-3 py-2">
-                        <Badge
-                          variant={
-                            att.status === 'Present'
-                              ? 'success'
-                              : att.status === 'Late'
-                              ? 'warning'
-                              : 'danger'
-                          }
-                        >
-                          {att.status}
-                        </Badge>
-                      </td>
-                      <td className="px-3 py-2 text-xs font-mono">
-                        {formatDurationMsToHHMM(getRecordNetDurationMs(att))}
-                      </td>
-                      <td className="px-3 py-2 text-xs">
-                        {att.isLate ? 'Yes' : 'No'}
-                      </td>
-                      <td className="px-3 py-2 text-xs">
-                        {att.checkInLocationStatus || att.locationStatus || '-'}
-                      </td>
-                    </tr>
-                  ))}
-                </Table>
-              )}
-            </div>
-          </div>
-        )}
-      </Modal>
+        currentAdmin={currentAdmin}
+        employee={inspectedRow?.emp || null}
+        employees={employees}
+        attendanceRecords={attendanceRecords}
+        leaveBalances={leaveBalances}
+        leaveRequests={leaveRequests}
+        openingBalances={openingBalances}
+        documents={documents}
+      />
     </div>
   );
 };
