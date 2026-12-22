@@ -274,6 +274,8 @@ export const ShowUpModule: React.FC<{
 
   const isAdmin = PermissionsService.isAdmin(currentEmployee);
   const isCEO = PermissionsService.isCEO(currentEmployee);
+  const canAccessMonthlyRegister =
+    PermissionsService.canViewMonthlyAttendanceRegister(currentEmployee);
   const isManager = PermissionsService.isManager(currentEmployee);
   const isAccountsProfile = PermissionsService.isAccountsProfile(currentEmployee);
   const canAccessSalarySlips = PermissionsService.canAccessSalarySlipGeneration(
@@ -1417,11 +1419,19 @@ export const ShowUpModule: React.FC<{
             label: 'Employee Monitoring',
             icon: <Users className="w-3.5 h-3.5" />,
           },
+        ]
+      : []),
+    ...(canAccessMonthlyRegister
+      ? [
           {
             id: 'monthly-register',
             label: 'Monthly & Past Attendance (All Employees)',
             icon: <Calendar className="w-3.5 h-3.5" />,
           },
+        ]
+      : []),
+    ...(isAdmin
+      ? [
           {
             id: 'shift-management',
             label: 'Shift Management',
@@ -1569,8 +1579,8 @@ export const ShowUpModule: React.FC<{
         />
       )}
 
-      {/* TAB 0B: MONTHLY & PAST ATTENDANCE REGISTER (ALL EMPLOYEES — ADMIN) */}
-      {activeTab === 'monthly-register' && isAdmin && (
+      {/* TAB 0B: MONTHLY & PAST ATTENDANCE REGISTER (ADMIN, CEO & OPERATIONS HEAD) */}
+      {activeTab === 'monthly-register' && canAccessMonthlyRegister && (
         <div className="space-y-5">
           <AdminMonthlyAttendanceRegister
             employees={employees}

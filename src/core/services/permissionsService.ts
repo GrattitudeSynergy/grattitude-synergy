@@ -98,6 +98,24 @@ export const PermissionsService = {
     return employee?.role === 'Admin' || employee?.role === 'CEO';
   },
 
+  canViewMonthlyAttendanceRegister(employee: Employee | null): boolean {
+    if (!employee) return false;
+    if (employee.role === 'Admin' || employee.role === 'CEO') return true;
+    const normId = this.normalizeEmpId(employee.id);
+    const normEcode = this.normalizeEmpId(employee.ecode);
+    const nameLower = (employee.name || '').trim().toLowerCase();
+    const desigLower = (employee.designation || '').trim().toLowerCase();
+    return (
+      normId === 'GSLP04' ||
+      normEcode === 'GSLP04' ||
+      normId === 'GSLP03' ||
+      normEcode === 'GSLP03' ||
+      nameLower.includes('anindita roy') ||
+      desigLower.includes('operations head') ||
+      desigLower.includes('head of operations')
+    );
+  },
+
   isManager(employee: Employee | null): boolean {
     if (!employee) return false;
     return (

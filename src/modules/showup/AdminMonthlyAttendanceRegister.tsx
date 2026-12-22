@@ -652,128 +652,128 @@ export const AdminMonthlyAttendanceRegister: React.FC<
           </div>
         </div>
 
-        {/* VIEW MODE 1: ALL EMPLOYEES MONTHLY ATTENDANCE SHEET */}
+        {/* VIEW MODE 1: ALL EMPLOYEES MONTHLY ATTENDANCE SHEET (Zero-Overlap Card Matrix) */}
         {viewMode === 'register' && (
-          <div className="overflow-x-hidden border border-neutral-200 rounded-xl">
-            <table className="w-full table-fixed text-left border-collapse">
-              <thead>
-                <tr className="bg-neutral-50 border-b border-neutral-200 text-[11px] font-bold text-neutral-600">
-                  <th className="py-2.5 px-3 sticky left-0 bg-neutral-50 z-10 min-w-[190px] border-r border-neutral-200">
-                    Employee
-                  </th>
-                  <th className="py-2.5 px-2 text-center bg-emerald-50/60 text-emerald-800">
-                    P
-                  </th>
-                  <th className="py-2.5 px-2 text-center bg-amber-50/60 text-amber-800">
-                    L
-                  </th>
-                  <th className="py-2.5 px-2 text-center bg-sky-50/60 text-sky-800">
-                    LV
-                  </th>
-                  <th className="py-2.5 px-2 text-center bg-rose-50/60 text-rose-800">
-                    A
-                  </th>
-                  <th className="py-2.5 px-2.5 text-center border-r border-neutral-200 font-mono">
-                    Hours
-                  </th>
-                  {Array.from({ length: daysInMonth }, (_, i) => i + 1).map(
-                    (dayNum) => (
-                      <th
-                        key={dayNum}
-                        className="py-2 px-1 text-center font-mono text-[10px] min-w-[28px] border-r border-neutral-100"
-                      >
-                        {String(dayNum).padStart(2, '0')}
-                      </th>
-                    )
-                  )}
-                  <th className="py-2.5 px-3 text-right">Details</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-neutral-200 text-xs">
-                {employeeMonthlyRows.map((row) => (
-                  <tr
-                    key={row.employee.id}
-                    className="hover:bg-neutral-50/80 transition"
-                  >
-                    <td className="py-2.5 px-3 sticky left-0 bg-white z-10 border-r border-neutral-200">
-                      <div className="font-bold text-neutral-900 truncate">
-                        {row.employee.name}
-                      </div>
-                      <div className="text-[11px] font-mono text-sky-700">
-                        {row.employee.ecode} • {row.employee.department}
-                      </div>
-                    </td>
-                    <td className="py-2 px-2 text-center font-mono font-bold text-emerald-700 bg-emerald-50/20">
-                      {row.presentCount}
-                    </td>
-                    <td className="py-2 px-2 text-center font-mono font-bold text-amber-700 bg-amber-50/20">
-                      {row.lateCount}
-                    </td>
-                    <td className="py-2 px-2 text-center font-mono font-bold text-sky-700 bg-sky-50/20">
-                      {row.leaveCount}
-                    </td>
-                    <td className="py-2 px-2 text-center font-mono font-bold text-rose-700 bg-rose-50/20">
-                      {row.absentCount}
-                    </td>
-                    <td className="py-2 px-2.5 text-center font-mono font-bold text-neutral-800 border-r border-neutral-200">
-                      {formatDecimalHoursToHHMM(row.totalHours)}
-                    </td>
+          <div className="space-y-3">
+            {employeeMonthlyRows.map((row) => {
+              const initials = row.employee.name
+                .split(' ')
+                .filter(Boolean)
+                .map((p) => p[0])
+                .join('')
+                .slice(0, 2)
+                .toUpperCase();
 
-                    {row.days.map((dCell) => {
-                      const tooltipParts = [
-                        `${row.employee.name} — ${dCell.dateStr}`,
-                        `Status: ${dCell.statusLabel}`,
-                      ];
-                      if (dCell.inTime) tooltipParts.push(`Check-In: ${dCell.inTime}`);
-                      if (dCell.outTime)
-                        tooltipParts.push(`Check-Out: ${dCell.outTime}`);
-                      if (dCell.hours !== undefined && dCell.hours > 0)
-                        tooltipParts.push(
-                          `Duration: ${formatDecimalHoursToHHMM(dCell.hours)}`
-                        );
-
-                      return (
-                        <td
-                          key={dCell.dateStr}
-                          title={tooltipParts.join(' | ')}
-                          onClick={() => setInspectModalEmp(row.employee)}
-                          className="p-1 text-center border-r border-neutral-100 cursor-pointer"
-                        >
-                          <span
-                            className={`inline-flex items-center justify-center w-6 h-6 text-[10px] font-bold border rounded-md ${
-                              codeBadgeStyles[dCell.code]
-                            }`}
-                          >
-                            {dCell.code}
+              return (
+                <div
+                  key={row.employee.id}
+                  className="bg-white border border-neutral-200 rounded-xl shadow-2xs overflow-hidden hover:border-neutral-300 transition-colors"
+                >
+                  {/* Employee Header Row */}
+                  <div className="px-4 py-3 bg-neutral-50/80 border-b border-neutral-200 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-8 h-8 rounded-lg bg-neutral-900 text-white text-[11px] font-bold flex items-center justify-center shrink-0">
+                        {initials}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-xs font-bold text-neutral-900">
+                            {row.employee.name}
                           </span>
-                        </td>
-                      );
-                    })}
+                          <span className="px-1.5 py-0.5 text-[10px] font-mono font-semibold bg-white text-neutral-700 border border-neutral-200 rounded">
+                            {row.employee.ecode}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-neutral-500 mt-0.5">
+                          {row.employee.department}
+                        </div>
+                      </div>
+                    </div>
 
-                    <td className="py-2 px-3 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-1.5">
+                    {/* Summary Counters & Actions */}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
+                        <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold">
+                          P: {row.presentCount}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 font-bold">
+                          L: {row.lateCount}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-md bg-sky-50 text-sky-800 border border-sky-200 font-bold">
+                          LV: {row.leaveCount}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-md bg-rose-50 text-rose-800 border border-rose-200 font-bold">
+                          A: {row.absentCount}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-md bg-white text-neutral-800 border border-neutral-300 font-bold">
+                          {formatDecimalHoursToHHMM(row.totalHours)} hrs
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
                         <Button
                           variant="outline"
-                          size="sm"
+                          size="xs"
                           icon={<FileText className="w-3 h-3" />}
                           onClick={() => handleExportSingleEmployeePdf(row.employee)}
                         >
                           PDF
                         </Button>
                         <Button
-                          variant="outline"
-                          size="sm"
+                          variant="primary"
+                          size="xs"
                           icon={<Eye className="w-3 h-3" />}
                           onClick={() => setInspectModalEmp(row.employee)}
                         >
                           Calendar &amp; Logs
                         </Button>
                       </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                    </div>
+                  </div>
+
+                  {/* Responsive Day-by-Day Attendance Grid (Zero Horizontal Scroll) */}
+                  <div className="p-3 bg-white">
+                    <div className="grid grid-cols-7 sm:grid-cols-11 lg:grid-cols-16 gap-1.5">
+                      {row.days.map((dCell, idx) => {
+                        const dayNum = String(idx + 1).padStart(2, '0');
+                        const tooltipParts = [
+                          `${row.employee.name} — ${dCell.dateStr}`,
+                          `Status: ${dCell.statusLabel}`,
+                        ];
+                        if (dCell.inTime) tooltipParts.push(`Check-In: ${dCell.inTime}`);
+                        if (dCell.outTime) tooltipParts.push(`Check-Out: ${dCell.outTime}`);
+                        if (dCell.hours !== undefined && dCell.hours > 0) {
+                          tooltipParts.push(
+                            `Duration: ${formatDecimalHoursToHHMM(dCell.hours)}`
+                          );
+                        }
+
+                        return (
+                          <button
+                            key={dCell.dateStr}
+                            type="button"
+                            title={tooltipParts.join(' | ')}
+                            onClick={() => setInspectModalEmp(row.employee)}
+                            className="flex flex-col items-center justify-center p-1 rounded-lg border border-neutral-100 hover:border-neutral-300 hover:bg-neutral-50 transition-colors cursor-pointer"
+                          >
+                            <span className="text-[10px] font-mono font-semibold text-neutral-500 leading-none mb-1">
+                              {dayNum}
+                            </span>
+                            <span
+                              className={`inline-flex items-center justify-center w-full py-0.5 text-[10px] font-bold border rounded ${
+                                codeBadgeStyles[dCell.code]
+                              }`}
+                            >
+                              {dCell.code}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
 
