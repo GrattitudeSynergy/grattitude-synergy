@@ -754,7 +754,7 @@ export interface ShowupHoliday {
   id: string;
   date: string; // YYYY-MM-DD
   name: string;
-  type: 'National' | 'Regional' | 'Optional';
+  type: 'General' | 'Restricted' | 'National' | 'Regional' | 'Optional';
 }
 
 export interface ShowupSalaryStructure {

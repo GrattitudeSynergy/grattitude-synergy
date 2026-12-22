@@ -62,7 +62,9 @@ export const AttendanceCalendar: React.FC<{
     const dow = new Date(year, month, d).getDay();
 
     let status: AttendanceStatus | undefined = rec?.status;
-    if (!status && hol) status = 'Holiday';
+    if (!status && hol && hol.type !== 'Restricted' && hol.type !== 'Optional') {
+      status = 'Holiday';
+    }
     else if (!status && (dow === 0 || dow === 6)) status = 'Weekly Off';
 
     dayCells.push({

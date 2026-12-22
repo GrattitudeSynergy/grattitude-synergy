@@ -40,6 +40,7 @@ import { AuditService } from '../../core/services/auditService';
 import { NotificationService } from '../../core/services/notificationService';
 import {
   SEED_SHOWUP_POLICY,
+  SEED_SHOWUP_HOLIDAYS,
   SEED_GRATTITUDE_ACCOUNTS_ACCESS,
 } from '../../core/seedData';
 import { PolicyEngine } from './policyEngine';
@@ -159,6 +160,7 @@ export const ShowUpModule: React.FC<{
   // Holiday Form
   const [holidayDate, setHolidayDate] = useState('');
   const [holidayName, setHolidayName] = useState('');
+  const [holidayType, setHolidayType] = useState<'General' | 'Restricted'>('General');
 
   // CSL Deduction Approval & Admin Audit Log
   const [cslAuditLogs, setCslAuditLogs] = useState<CslDeductionAuditEntry[]>(
@@ -211,7 +213,10 @@ export const ShowUpModule: React.FC<{
     );
     const u7 = FirestoreEngine.subscribeCollection<ShowupHoliday>(
       'showup_holidays',
-      setHolidays
+      (items) => {
+        const list = items.length > 0 ? items : SEED_SHOWUP_HOLIDAYS;
+        setHolidays([...list].sort((a, b) => a.date.localeCompare(b.date)));
+      }
     );
     const u8 = FirestoreEngine.subscribeCollection<ShowupSalaryStructure>(
       'showup_salary_structures',
@@ -1618,6 +1623,56 @@ export const ShowUpModule: React.FC<{
             employee={currentEmployee}
           />
           <AttendanceCalendar records={myAttendance} holidays={holidays} />
+
+          {/* Corporate Holiday List (Visible to All Employees) */}
+          <Card
+            title="Corporate Holiday List — Grattitude Synergy LLP (FY 2026–27)"
+            subtitle={`${holidays.filter((h) => h.type === 'General' || h.type === 'National').length} General Holiday(s) • ${holidays.filter((h) => h.type === 'Restricted' || h.type === 'Optional').length} Restricted Holiday(s) (max 4 Restricted Holidays per year)`}
+          >
+            {holidays.length === 0 ? (
+              <EmptyState
+                title="No Holidays Configured"
+                description="Corporate holidays will appear here once configured by Admin."
+              />
+            ) : (
+              <Table headers={['Sl No.', 'Date', 'Day', 'Holiday', 'Holiday Type']}>
+                {holidays.map((h, idx) => {
+                  const dt = new Date(`${h.date}T00:00:00`);
+                  const dayLabel = Number.isNaN(dt.getTime())
+                    ? '—'
+                    : dt.toLocaleDateString('en-IN', { weekday: 'short' });
+                  const dateLabel = Number.isNaN(dt.getTime())
+                    ? h.date
+                    : dt.toLocaleDateString('en-IN', {
+                        day: '2-digit',
+                        month: 'short',
+                        year: 'numeric',
+                      });
+                  const isRestricted =
+                    h.type === 'Restricted' || h.type === 'Optional';
+                  return (
+                    <tr key={h.id} className="hover:bg-neutral-50 text-xs">
+                      <td className="px-3 py-2 font-mono text-neutral-500">
+                        {idx + 1}
+                      </td>
+                      <td className="px-3 py-2 font-mono font-semibold text-neutral-900">
+                        {dateLabel}
+                      </td>
+                      <td className="px-3 py-2 text-neutral-600">{dayLabel}</td>
+                      <td className="px-3 py-2 font-bold text-neutral-900">
+                        {h.name}
+                      </td>
+                      <td className="px-3 py-2">
+                        <Badge variant={isRestricted ? 'warning' : 'success'}>
+                          {h.type}
+                        </Badge>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </Table>
+            )}
+          </Card>
         </div>
       )}
 
@@ -2870,9 +2925,24 @@ export const ShowUpModule: React.FC<{
                   type="text"
                   value={holidayName}
                   onChange={(e) => setHolidayName(e.target.value)}
-                  placeholder="e.g. Republic Day / Deepavali"
+                  placeholder="e.g. Republic Day / Diwali"
                   className="w-full px-3 py-2 text-xs border border-neutral-300 rounded-lg"
                 />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-neutral-700 mb-1">
+                  Holiday Type
+                </label>
+                <select
+                  value={holidayType}
+                  onChange={(e) =>
+                    setHolidayType(e.target.value as 'General' | 'Restricted')
+                  }
+                  className="px-3 py-2 text-xs font-semibold border border-neutral-300 rounded-lg bg-white"
+                >
+                  <option value="General">General</option>
+                  <option value="Restricted">Restricted</option>
+                </select>
               </div>
               <Button
                 variant="primary"
@@ -2883,7 +2953,7 @@ export const ShowUpModule: React.FC<{
                     id: `hol_${holidayDate}`,
                     date: holidayDate,
                     name: holidayName.trim(),
-                    type: 'National',
+                    type: holidayType,
                   };
                   await FirestoreEngine.setDocument(
                     'showup_holidays',
@@ -2892,7 +2962,7 @@ export const ShowUpModule: React.FC<{
                   );
                   setHolidayDate('');
                   setHolidayName('');
-                  showToast('success', 'Holiday Added', h.name);
+                  showToast('success', 'Holiday Added', `${h.name} (${h.type})`);
                 }}
               >
                 Add Holiday
@@ -2900,13 +2970,39 @@ export const ShowUpModule: React.FC<{
             </div>
 
             {holidays.length > 0 && (
-              <Table headers={['Date', 'Holiday Name', 'Type']}>
-                {holidays.map((h) => (
-                  <tr key={h.id}>
-                    <td className="px-4 py-2 text-xs font-mono">{h.date}</td>
-                    <td className="px-4 py-2 text-xs font-bold">{h.name}</td>
-                    <td className="px-4 py-2">
-                      <Badge variant="info">{h.type}</Badge>
+              <Table headers={['Sl No.', 'Date', 'Holiday Name', 'Holiday Type', 'Action']}>
+                {holidays.map((h, idx) => (
+                  <tr key={h.id} className="hover:bg-neutral-50">
+                    <td className="px-3 py-2 text-xs font-mono text-neutral-500">
+                      {idx + 1}
+                    </td>
+                    <td className="px-3 py-2 text-xs font-mono">{h.date}</td>
+                    <td className="px-3 py-2 text-xs font-bold">{h.name}</td>
+                    <td className="px-3 py-2">
+                      <Badge
+                        variant={
+                          h.type === 'Restricted' || h.type === 'Optional'
+                            ? 'warning'
+                            : 'success'
+                        }
+                      >
+                        {h.type}
+                      </Badge>
+                    </td>
+                    <td className="px-3 py-2">
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        onClick={async () => {
+                          await FirestoreEngine.deleteDocument(
+                            'showup_holidays',
+                            h.id
+                          );
+                          showToast('info', 'Holiday Removed', h.name);
+                        }}
+                      >
+                        Remove
+                      </Button>
                     </td>
                   </tr>
                 ))}

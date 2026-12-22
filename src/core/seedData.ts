@@ -813,6 +813,40 @@ export const SEED_ADDITIONAL_LEAVE_TYPES: AdditionalLeaveTypeConfig[] = [
   },
 ];
 
+export const SEED_SHOWUP_HOLIDAYS: Array<{
+  id: string;
+  date: string;
+  name: string;
+  type: 'General' | 'Restricted';
+}> = [
+  { id: 'hol_2026-04-03', date: '2026-04-03', name: 'Good Friday', type: 'Restricted' },
+  { id: 'hol_2026-04-14', date: '2026-04-14', name: 'Dr. Ambedkar Jayanti', type: 'Restricted' },
+  { id: 'hol_2026-05-01', date: '2026-05-01', name: 'Maharashtra Day', type: 'General' },
+  { id: 'hol_2026-07-16', date: '2026-07-16', name: 'Rath Yatra', type: 'Restricted' },
+  { id: 'hol_2026-08-15', date: '2026-08-15', name: 'Independence Day / Parsi New Year (Shahenshahi)', type: 'General' },
+  { id: 'hol_2026-08-25', date: '2026-08-25', name: 'Eid e Milad', type: 'Restricted' },
+  { id: 'hol_2026-08-26', date: '2026-08-26', name: 'Onam', type: 'Restricted' },
+  { id: 'hol_2026-08-28', date: '2026-08-28', name: 'Raksha Bandhan', type: 'Restricted' },
+  { id: 'hol_2026-09-04', date: '2026-09-04', name: 'Janmashtami', type: 'Restricted' },
+  { id: 'hol_2026-09-14', date: '2026-09-14', name: 'Ganesh Chaturthi', type: 'General' },
+  { id: 'hol_2026-09-25', date: '2026-09-25', name: 'Anant Chaturdashi', type: 'Restricted' },
+  { id: 'hol_2026-10-02', date: '2026-10-02', name: 'Mahatma Gandhi Jayanti', type: 'General' },
+  { id: 'hol_2026-10-19', date: '2026-10-19', name: 'Maha Navami', type: 'Restricted' },
+  { id: 'hol_2026-10-20', date: '2026-10-20', name: 'Dasara', type: 'General' },
+  { id: 'hol_2026-11-09', date: '2026-11-09', name: 'Diwali Holiday', type: 'General' },
+  { id: 'hol_2026-11-10', date: '2026-11-10', name: 'Diwali (Bali Pratipada)', type: 'Restricted' },
+  { id: 'hol_2026-11-11', date: '2026-11-11', name: 'Bhai Duj', type: 'Restricted' },
+  { id: 'hol_2026-11-20', date: '2026-11-20', name: 'Devuthani Ekadashi', type: 'Restricted' },
+  { id: 'hol_2026-11-24', date: '2026-11-24', name: 'Guru Nanak Jayanti', type: 'Restricted' },
+  { id: 'hol_2026-12-25', date: '2026-12-25', name: 'Christmas', type: 'General' },
+  { id: 'hol_2027-01-01', date: '2027-01-01', name: "New Year's Day", type: 'Restricted' },
+  { id: 'hol_2027-01-15', date: '2027-01-15', name: 'Makar Sankranti', type: 'Restricted' },
+  { id: 'hol_2027-01-26', date: '2027-01-26', name: 'Republic Day', type: 'General' },
+  { id: 'hol_2027-02-19', date: '2027-02-19', name: 'Shivaji Maharaj Jayanti', type: 'Restricted' },
+  { id: 'hol_2027-03-22', date: '2027-03-22', name: 'Holi', type: 'General' },
+  { id: 'hol_2027-03-26', date: '2027-03-26', name: 'Good Friday', type: 'Restricted' },
+];
+
 export const SEED_COMPENSATION_LOCK: CompensationLockConfig = {
   id: 'global_lock',
   mode: 'unlocked',

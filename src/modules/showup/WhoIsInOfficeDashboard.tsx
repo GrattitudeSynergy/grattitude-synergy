@@ -100,7 +100,12 @@ export const WhoIsInOfficeDashboard: React.FC<WhoIsInOfficeProps> = ({
     const dayOfWeek = dateObj.getDay(); // 0 is Sunday, 6 is Saturday
     const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
 
-    const matchedHoliday = holidays.find((h) => h.date === selectedDate);
+    const matchedHoliday = holidays.find(
+      (h) =>
+        h.date === selectedDate &&
+        h.type !== 'Restricted' &&
+        h.type !== 'Optional'
+    );
 
     // Records for this date
     const dayRecords = attendanceRecords.filter((r) => r.date === selectedDate);

@@ -157,7 +157,9 @@ export const AdminMonthlyAttendanceRegister: React.FC<
   const employeeMonthlyRows = useMemo(() => {
     const holidayMap = new Map<string, ShowupHoliday>();
     for (const h of holidays) {
-      holidayMap.set(h.date, h);
+      if (h.type !== 'Restricted' && h.type !== 'Optional') {
+        holidayMap.set(h.date, h);
+      }
     }
 
     const approvedLeaves = leaveRequests.filter((l) => l.status === 'Approved');
