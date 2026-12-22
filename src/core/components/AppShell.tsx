@@ -372,7 +372,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                   {currentEmployee.ecode}
                 </span>
                 <span className="text-[10px] font-bold px-1.5 py-0.5 bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-sm">
-                  L{currentEmployee.level} • {currentEmployee.role}
+                  L{currentEmployee.level} • {PermissionsService.getEffectiveRole(currentEmployee)}
                 </span>
               </div>
               <div className="text-xs font-bold text-neutral-900 mt-2 truncate">

@@ -51,7 +51,7 @@ export const PerformOrgHierarchy: React.FC<{
                 <span className="text-[11px] font-mono text-neutral-500">
                   ({emp.ecode})
                 </span>
-                <Badge variant="neutral">{emp.role}</Badge>
+                <Badge variant="neutral">{emp.level === 0 ? 'Intern' : emp.role}</Badge>
               </div>
               <div className="text-[11px] text-neutral-500 mt-0.5">
                 {emp.designation} • {emp.department}

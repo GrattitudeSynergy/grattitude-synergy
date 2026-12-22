@@ -341,7 +341,8 @@ export const OrgStructureTree: React.FC<OrgStructureTreeProps> = ({
     const hasChildren = node.children.length > 0;
     const isCollapsed = !hasFilter && Boolean(collapsedIds[emp.id]);
     const isHighlighted = hasFilter && matchingIds.has(emp.id);
-    const accent = ROLE_ACCENT_BAR[emp.role] || 'bg-neutral-400';
+    const effRole = PermissionsService.getEffectiveRole(emp);
+    const accent = ROLE_ACCENT_BAR[effRole] || 'bg-neutral-400';
 
     return (
       <div key={emp.id} className="flex flex-col items-center shrink-0">
@@ -376,10 +377,10 @@ export const OrgStructureTree: React.FC<OrgStructureTreeProps> = ({
                 {emp.ecode}
               </span>
               <Badge
-                variant={ROLE_BADGE_VARIANT[emp.role] || 'neutral'}
+                variant={ROLE_BADGE_VARIANT[effRole] || 'neutral'}
                 className="text-[10px] px-1.5 py-0"
               >
-                {emp.role} • L{emp.level}
+                {effRole} • L{emp.level}
               </Badge>
             </div>
 
@@ -459,6 +460,7 @@ export const OrgStructureTree: React.FC<OrgStructureTreeProps> = ({
     const hasChildren = node.children.length > 0;
     const isCollapsed = !hasFilter && Boolean(collapsedIds[emp.id]);
     const isHighlighted = hasFilter && matchingIds.has(emp.id);
+    const effRole = PermissionsService.getEffectiveRole(emp);
 
     return (
       <div key={emp.id} className="space-y-1.5">
@@ -501,10 +503,10 @@ export const OrgStructureTree: React.FC<OrgStructureTreeProps> = ({
                   {emp.ecode}
                 </span>
                 <Badge
-                  variant={ROLE_BADGE_VARIANT[emp.role] || 'neutral'}
+                  variant={ROLE_BADGE_VARIANT[effRole] || 'neutral'}
                   className="text-[10px] px-1.5 py-0"
                 >
-                  {emp.role} • L{emp.level}
+                  {effRole} • L{emp.level}
                 </Badge>
               </div>
               <div className="text-[11px] text-neutral-500 mt-0.5">
@@ -879,8 +881,8 @@ export const OrgStructureTree: React.FC<OrgStructureTreeProps> = ({
         {selectedEmp && (
           <div className="space-y-4 text-xs">
             <div className="flex flex-wrap items-center gap-2">
-              <Badge variant={ROLE_BADGE_VARIANT[selectedEmp.role] || 'neutral'}>
-                {selectedEmp.role} • Level {selectedEmp.level}
+              <Badge variant={ROLE_BADGE_VARIANT[PermissionsService.getEffectiveRole(selectedEmp)] || 'neutral'}>
+                {PermissionsService.getEffectiveRole(selectedEmp)} • Level {selectedEmp.level}
               </Badge>
               <Badge
                 variant={selectedEmp.status === 'Active' ? 'success' : 'warning'}

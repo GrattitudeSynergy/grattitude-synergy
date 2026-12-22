@@ -120,7 +120,9 @@ export const EmployeeMasterList: React.FC<{
       emp.designation.toLowerCase().includes(search.toLowerCase());
     const matchesDept = deptFilter === 'ALL' || emp.department === deptFilter;
     const matchesLevel = levelFilter === 'ALL' || String(emp.level) === levelFilter;
-    const matchesRole = roleFilter === 'ALL' || emp.role === roleFilter;
+    const matchesRole =
+      roleFilter === 'ALL' ||
+      PermissionsService.getEffectiveRole(emp) === roleFilter;
     const matchesStatus = statusFilter === 'ALL' || emp.status === statusFilter;
     return matchesSearch && matchesDept && matchesLevel && matchesRole && matchesStatus;
   });
@@ -406,7 +408,7 @@ export const EmployeeMasterList: React.FC<{
                 <option value="3">Level 3 (Senior Specialist)</option>
                 <option value="2">Level 2 (Associate)</option>
                 <option value="1">Level 1 (Junior Associate)</option>
-                <option value="0">Level 0 (Graduate Intern)</option>
+                <option value="0">Level 0 (Intern)</option>
               </select>
 
               <select
@@ -418,7 +420,8 @@ export const EmployeeMasterList: React.FC<{
                 <option value="Admin">Admin</option>
                 <option value="CEO">CEO</option>
                 <option value="Manager">Manager</option>
-                <option value="Employee">Employee / Intern</option>
+                <option value="Employee">Employee</option>
+                <option value="Intern">Intern</option>
                 <option value="Advisor">Advisor</option>
               </select>
 
@@ -470,7 +473,7 @@ export const EmployeeMasterList: React.FC<{
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-1.5">
                         <Badge variant="info">Level {emp.level}</Badge>
-                        <Badge variant="neutral">{emp.role}</Badge>
+                        <Badge variant="neutral">{PermissionsService.getEffectiveRole(emp)}</Badge>
                       </div>
                       <div className="text-xs text-neutral-600 mt-1">
                         {emp.designation}

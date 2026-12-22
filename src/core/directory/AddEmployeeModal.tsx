@@ -118,7 +118,7 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
           : STANDARD_DEPARTMENTS[0]
       );
       setLevel(editingEmployee.level);
-      setRole(editingEmployee.role);
+      setRole(PermissionsService.getEffectiveRole(editingEmployee));
       setReportingManagerId(editingEmployee.reportingManagerId || '');
       setDateOfJoining(editingEmployee.dateOfJoining);
       setStatus(editingEmployee.status);
@@ -266,6 +266,10 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
           );
         }
 
+        const effectiveLevel = role === 'Intern' ? 0 : level;
+        const effectiveRole: CorporateRole =
+          effectiveLevel === 0 ? 'Intern' : role === 'Intern' ? 'Employee' : role;
+
         const updatedEmp: Employee = {
           ...editingEmployee,
           ecode: cleanEcode,
@@ -273,8 +277,8 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
           email: normalizedEmail,
           designation: designation.trim(),
           department,
-          level,
-          role,
+          level: effectiveLevel,
+          role: effectiveRole,
           reportingManagerId,
           dateOfJoining,
           status,
@@ -344,6 +348,10 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
         ecode.trim().toUpperCase()
       );
 
+      const effectiveNewLevel = role === 'Intern' ? 0 : level;
+      const effectiveNewRole: CorporateRole =
+        effectiveNewLevel === 0 ? 'Intern' : role === 'Intern' ? 'Employee' : role;
+
       const newEmployee: Employee = {
         id: createdAuth.uid,
         ecode: ecode.trim().toUpperCase(),
@@ -351,8 +359,8 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
         email: createdAuth.email,
         designation: designation.trim(),
         department,
-        level,
-        role,
+        level: effectiveNewLevel,
+        role: effectiveNewRole,
         reportingManagerId,
         dateOfJoining,
         status,
@@ -551,7 +559,7 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
             <button
               type="button"
               onClick={() => {
-                handleRoleLevelPreset('Employee', 0);
+                handleRoleLevelPreset('Intern', 0);
                 setHasCrmAccess(false);
                 setIsManager(false);
               }}
@@ -695,10 +703,19 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
               </label>
               <select
                 value={level}
-                onChange={(e) => setLevel(Number(e.target.value))}
+                onChange={(e) => {
+                  const nextLvl = Number(e.target.value);
+                  setLevel(nextLvl);
+                  if (nextLvl === 0) {
+                    setRole('Intern');
+                    setIsManager(false);
+                  } else if (role === 'Intern') {
+                    setRole('Employee');
+                  }
+                }}
                 className="w-full px-3 py-2 text-xs border border-neutral-300 rounded-lg bg-white"
               >
-                <option value={0}>Level 0 — Graduate Intern</option>
+                <option value={0}>Level 0 — Intern</option>
                 <option value={1}>Level 1 — Junior Associate</option>
                 <option value={2}>Level 2 — Associate</option>
                 <option value={3}>Level 3 — Senior Specialist</option>
@@ -712,11 +729,21 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
                 Corporate Role *
               </label>
               <select
-                value={role}
-                onChange={(e) => setRole(e.target.value as CorporateRole)}
+                value={level === 0 ? 'Intern' : role}
+                onChange={(e) => {
+                  const nextRole = e.target.value as CorporateRole;
+                  setRole(nextRole);
+                  if (nextRole === 'Intern') {
+                    setLevel(0);
+                    setIsManager(false);
+                  } else if (level === 0) {
+                    setLevel(1);
+                  }
+                }}
                 className="w-full px-3 py-2 text-xs border border-neutral-300 rounded-lg bg-white"
               >
-                <option value="Employee">Employee (or Intern if Level 0)</option>
+                <option value="Intern">Intern (Level 0)</option>
+                <option value="Employee">Employee</option>
                 <option value="Manager">Manager</option>
                 <option value="CEO">CEO</option>
                 <option value="Advisor">Advisor</option>
@@ -738,7 +765,7 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
                   .filter((emp) => !editingEmployee || emp.id !== editingEmployee.id)
                   .map((emp) => (
                     <option key={emp.id} value={emp.id}>
-                      {emp.name} ({emp.ecode} • L{emp.level} {emp.role})
+                      {emp.name} ({emp.ecode} • L{emp.level} {PermissionsService.getEffectiveRole(emp)})
                     </option>
                   ))}
               </select>

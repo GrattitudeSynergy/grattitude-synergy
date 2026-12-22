@@ -2,7 +2,7 @@
 // GRATTITUDE SYNERGY — ENTERPRISE DATA MODELS
 // ==========================================
 
-export type CorporateRole = 'Admin' | 'CEO' | 'Manager' | 'Employee' | 'Advisor' | 'Accounts';
+export type CorporateRole = 'Admin' | 'CEO' | 'Manager' | 'Employee' | 'Intern' | 'Advisor' | 'Accounts';
 export type EmployeeStatus = 'Active' | 'Inactive' | 'On Leave' | 'Exited';
 export type AppRoute = '/perform' | '/showup' | '/connect' | '/profile' | '/employee-management';
 export type Quarter = 'Q1' | 'Q2' | 'Q3' | 'Q4';

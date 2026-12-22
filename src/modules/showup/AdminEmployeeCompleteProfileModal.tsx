@@ -679,7 +679,7 @@ export const AdminEmployeeCompleteProfileModal: React.FC<
                   <InfoRow label="Employee Code" value={employee.ecode} mono />
                   <InfoRow label="Full Name" value={employee.name} />
                   <InfoRow label="Official Email" value={employee.email} />
-                  <InfoRow label="Corporate Role" value={`${employee.role} (Level ${employee.level})`} />
+                  <InfoRow label="Corporate Role" value={`${PermissionsService.getEffectiveRole(employee)} (Level ${employee.level})`} />
                   <InfoRow label="Account Status" value={employee.status} />
                   <InfoRow
                     label="Access Flags"

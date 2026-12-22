@@ -1,5 +1,6 @@
 import type {
   Employee,
+  CorporateRole,
   AppRoute,
   CompensationLockConfig,
   PerformLockConfig,
@@ -128,7 +129,14 @@ export const PermissionsService = {
 
   isIntern(employee: Employee | null): boolean {
     if (!employee) return false;
-    return employee.level === 0;
+    return employee.level === 0 || employee.role === 'Intern';
+  },
+
+  /**
+   * Level 0 is strictly Intern across the entire system (never Employee).
+   */
+  getEffectiveRole(employee: Pick<Employee, 'level' | 'role'>): CorporateRole {
+    return employee.level === 0 ? 'Intern' : employee.role;
   },
 
   normalizeEmpId(id?: string): string {

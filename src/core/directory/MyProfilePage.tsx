@@ -668,7 +668,7 @@ export const MyProfilePage: React.FC<{
                   {targetEmployee.ecode}
                 </Badge>
                 <Badge variant="info">
-                  Level {targetEmployee.level} • {targetEmployee.role}
+                  Level {targetEmployee.level} • {PermissionsService.getEffectiveRole(targetEmployee)}
                 </Badge>
                 <Badge
                   variant={
@@ -721,7 +721,7 @@ export const MyProfilePage: React.FC<{
                   {inspectableEmployees.map((e) => (
                     <option key={e.id} value={e.id}>
                       {e.ecode} — {e.name} (
-                      {e.id === currentEmployee.id ? 'You' : e.role})
+                      {e.id === currentEmployee.id ? 'You' : PermissionsService.getEffectiveRole(e)})
                     </option>
                   ))}
                 </select>
