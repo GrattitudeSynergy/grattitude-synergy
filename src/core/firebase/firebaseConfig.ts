@@ -18,6 +18,7 @@ import {
   getAuth,
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
+  signInAnonymously,
   signOut as fbSignOut,
   updatePassword as fbUpdatePassword,
   onAuthStateChanged as fbOnAuthStateChanged,
@@ -45,15 +46,18 @@ import {
 // ============================================================================
 
 export const firebaseConfig = {
-  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || 'AIzaSyGrattitudeSynergyEnterpriseKey001',
-  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || 'grattitude-synergy.firebaseapp.com',
-  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || 'grattitude-synergy-enterprise',
-  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || 'grattitude-synergy.appspot.com',
-  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || '109283746501',
-  appId: import.meta.env.VITE_FIREBASE_APP_ID || '1:109283746501:web:9f8e7d6c5b4a3210',
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || 'AIzaSyDamII8Eql1tX25jzTWBluVer9Q92rPQdc',
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || 'employee-portal-a4290.firebaseapp.com',
+  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || 'employee-portal-a4290',
+  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || 'employee-portal-a4290.firebasestorage.app',
+  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || '881959174736',
+  appId: import.meta.env.VITE_FIREBASE_APP_ID || '1:881959174736:web:09a823d1b316530fb4c755',
+  measurementId: import.meta.env.VITE_FIREBASE_MEASUREMENT_ID || 'G-73268HER05',
 };
 
-const hasLiveFirebaseKeys = Boolean(import.meta.env.VITE_FIREBASE_API_KEY);
+// Portal authentication uses Firestore-synced `__auth_accounts__` while Firebase Anonymous Auth
+// secures Firestore rules (`request.auth != null`) transparently without extra logins.
+const hasLiveFirebaseKeys = false;
 
 // Local Vite middleware (`/api/central-db/*`) only exists when running on localhost dev/preview.
 // Skipping those endpoints on deployed static cloud hosts eliminates 100+ blocking 404 requests on boot.
@@ -116,6 +120,7 @@ const ALL_COLLECTION_NAMES = [
   'showup_exit_requests',
   'showup_regularizations',
   'showup_holidays',
+  'showup_csl_audit_logs',
   'showup_salary_structures',
   'showup_payslips',
   'showup_salary_slips',
@@ -1648,7 +1653,273 @@ function connectSupabaseRealtime(): void {
   }
 }
 
+const isFirebaseFirestoreEnabled = Boolean(
+  firebaseConfig.apiKey && firebaseConfig.projectId && firestoreDb
+);
+const FIRESTORE_AUTH_COLLECTION = 'portal_auth_accounts';
+let firebaseAuthReadyPromise: Promise<boolean> | null = null;
+let firestoreUnsubs: Array<() => void> = [];
+let firestoreRealtimeConnected = false;
+let firestorePullInFlight: Promise<void> = Promise.resolve();
+
+function stripUndefinedForFirestore(value: any): any {
+  if (value === undefined) return null;
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    return value.map((item) => (item === undefined ? null : stripUndefinedForFirestore(item)));
+  }
+  const out: Record<string, any> = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (v !== undefined) {
+      out[k] = stripUndefinedForFirestore(v);
+    }
+  }
+  return out;
+}
+
+async function ensureFirebaseAuthReady(): Promise<boolean> {
+  if (!primaryAuth) return false;
+  if (primaryAuth.currentUser) return true;
+  if (!firebaseAuthReadyPromise) {
+    firebaseAuthReadyPromise = signInAnonymously(primaryAuth)
+      .then(() => true)
+      .catch((err) => {
+        console.warn('Firebase anonymous auth notice:', err);
+        return false;
+      })
+      .finally(() => {
+        firebaseAuthReadyPromise = null;
+      });
+  }
+  return firebaseAuthReadyPromise;
+}
+
+async function writePacketToFirestore(packet: Record<string, any>): Promise<boolean> {
+  if (!firestoreDb) return false;
+  const authOk = await ensureFirebaseAuthReady();
+  if (!authOk) return false;
+  const nowIso = packet.timestamp || new Date().toISOString();
+
+  try {
+    if (packet.type === 'DOC_MUTATION' && packet.collectionName && packet.docId) {
+      const colName = String(packet.collectionName);
+      const safeDocId = String(packet.docId).replace(/\//g, '__');
+
+      if (packet.action === 'delete') {
+        await deleteDoc(doc(firestoreDb, colName, safeDocId));
+        return true;
+      }
+
+      let fullData = packet.data;
+      if (packet.action === 'update') {
+        const localMap = readLocalCollection<any>(colName);
+        if (localMap[safeDocId]) {
+          fullData = { ...localMap[safeDocId], ...(packet.data || {}), id: safeDocId };
+        }
+      }
+
+      const cleanPayload = stripUndefinedForFirestore({
+        ...(fullData && typeof fullData === 'object' ? fullData : {}),
+        id: safeDocId,
+        _syncedAt: nowIso,
+      });
+      await setDoc(doc(firestoreDb, colName, safeDocId), cleanPayload, { merge: false });
+      return true;
+    }
+
+    if (packet.type === 'AUTH_ACCOUNT_UPSERT' && packet.emailKey && packet.account) {
+      const safeKey = String(packet.emailKey).toLowerCase().replace(/\//g, '__');
+      await setDoc(
+        doc(firestoreDb, FIRESTORE_AUTH_COLLECTION, safeKey),
+        stripUndefinedForFirestore({ ...packet.account, _syncedAt: nowIso }),
+        { merge: false }
+      );
+      return true;
+    }
+
+    if (
+      packet.type === 'SYNC_DELETED_DOCS' &&
+      packet.collectionName &&
+      Array.isArray(packet.deletedIds) &&
+      packet.deletedIds.length > 0
+    ) {
+      const colName = String(packet.collectionName);
+      await Promise.all(
+        packet.deletedIds
+          .map((id: any) => String(id || '').trim().replace(/\//g, '__'))
+          .filter(Boolean)
+          .map((docId: string) => deleteDoc(doc(firestoreDb!, colName, docId)))
+      );
+      return true;
+    }
+
+    if (packet.type === 'SYNC_REQUEST') {
+      return true;
+    }
+
+    return true;
+  } catch (err) {
+    console.warn('Firestore write failed:', err);
+    return false;
+  }
+}
+
+async function pullFromFirestore(
+  mode: 'full' | 'incremental' = 'incremental'
+): Promise<void> {
+  const db = firestoreDb;
+  if (!db) return;
+  // When live onSnapshot listeners are already attached, incremental polls are unnecessary
+  if (mode === 'incremental' && firestoreRealtimeConnected) {
+    return;
+  }
+
+  const runPull = async () => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      emitSyncStatus({ state: 'offline' });
+      return;
+    }
+    const authOk = await ensureFirebaseAuthReady();
+    if (!authOk) {
+      emitSyncStatus({ state: 'reconnecting' });
+      return;
+    }
+    try {
+      const collectionsToFetch = [...ALL_COLLECTION_NAMES, FIRESTORE_AUTH_COLLECTION];
+      await Promise.all(
+        collectionsToFetch.map(async (colName) => {
+          const snap = await getDocs(collection(db, colName));
+          snap.forEach((docSnap) => {
+            const data = docSnap.data();
+            if (colName === FIRESTORE_AUTH_COLLECTION) {
+              applyIncomingPacketToLocal({
+                type: 'AUTH_ACCOUNT_UPSERT',
+                emailKey: docSnap.id,
+                account: data,
+                timestamp: data?._syncedAt || data?.createdAt || new Date().toISOString(),
+              });
+            } else {
+              applyIncomingPacketToLocal({
+                type: 'DOC_MUTATION',
+                action: 'set',
+                collectionName: colName,
+                docId: docSnap.id,
+                data: { ...data, id: docSnap.id },
+                timestamp: data?._syncedAt || data?.updatedAt || new Date().toISOString(),
+              });
+            }
+          });
+        })
+      );
+      emitSyncStatus({
+        state: loadSyncOutbox().length > 0 ? 'syncing' : 'live',
+        lastSyncedAt: new Date().toISOString(),
+      });
+    } catch (err) {
+      console.warn('Firestore pull notice:', err);
+      emitSyncStatus({
+        state:
+          typeof navigator !== 'undefined' && !navigator.onLine
+            ? 'offline'
+            : 'reconnecting',
+      });
+    }
+  };
+
+  firestorePullInFlight = firestorePullInFlight.then(runPull, runPull);
+  return firestorePullInFlight;
+}
+
+function connectFirestoreRealtime(): void {
+  const db = firestoreDb;
+  if (!db) return;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    emitSyncStatus({ state: 'offline' });
+    return;
+  }
+
+  void (async () => {
+    const authOk = await ensureFirebaseAuthReady();
+    if (!authOk) {
+      emitSyncStatus({ state: 'reconnecting' });
+      return;
+    }
+
+    // Clear any previous listeners
+    firestoreUnsubs.forEach((u) => {
+      try {
+        u();
+      } catch {
+        // Ignore
+      }
+    });
+    firestoreUnsubs = [];
+
+    const allTargets = [...ALL_COLLECTION_NAMES, FIRESTORE_AUTH_COLLECTION];
+    for (const colName of allTargets) {
+      try {
+        const unsub = onSnapshot(
+          query(collection(db, colName)),
+          (snapshot) => {
+            firestoreRealtimeConnected = true;
+            snapshot.docChanges().forEach((change) => {
+              const docId = change.doc.id;
+              const data = change.doc.data();
+              if (colName === FIRESTORE_AUTH_COLLECTION) {
+                if (change.type !== 'removed' && data) {
+                  applyIncomingPacketToLocal({
+                    type: 'AUTH_ACCOUNT_UPSERT',
+                    emailKey: docId,
+                    account: data,
+                    timestamp: data?._syncedAt || data?.createdAt || new Date().toISOString(),
+                  });
+                }
+                return;
+              }
+
+              if (change.type === 'removed') {
+                applyIncomingPacketToLocal({
+                  type: 'DOC_MUTATION',
+                  action: 'delete',
+                  collectionName: colName,
+                  docId,
+                  timestamp: new Date().toISOString(),
+                });
+              } else {
+                applyIncomingPacketToLocal({
+                  type: 'DOC_MUTATION',
+                  action: 'set',
+                  collectionName: colName,
+                  docId,
+                  data: { ...data, id: docId },
+                  timestamp: data?._syncedAt || data?.updatedAt || new Date().toISOString(),
+                });
+              }
+            });
+            emitSyncStatus({
+              state: loadSyncOutbox().length > 0 ? 'syncing' : 'live',
+              lastSyncedAt: new Date().toISOString(),
+            });
+          },
+          (err) => {
+            console.warn(`Firestore realtime listener error (${colName}):`, err);
+            emitSyncStatus({ state: 'reconnecting' });
+          }
+        );
+        firestoreUnsubs.push(unsub);
+      } catch {
+        // Ignore individual listener errors
+      }
+    }
+
+    void flushSyncOutbox();
+  })();
+}
+
 async function sendSingleCloudPacket(packet: Record<string, any>): Promise<boolean> {
+  if (isFirebaseFirestoreEnabled) {
+    return writePacketToFirestore(packet);
+  }
   if (isSupabaseConfigured && supabase) {
     return writePacketToSupabase(packet);
   }
@@ -2167,6 +2438,9 @@ function applyIncomingPacketToLocal(payload: any): void {
 }
 
 async function pullCloudEventLog(mode: 'full' | 'incremental' = 'incremental'): Promise<void> {
+  if (isFirebaseFirestoreEnabled) {
+    return pullFromFirestore(mode);
+  }
   if (isSupabaseConfigured && supabase) {
     return pullFromSupabase(mode);
   }
@@ -2498,17 +2772,19 @@ export async function synchronizeWithCentralDatabase(): Promise<void> {
     }
   }
 
-  // 4. Attach Real-Time Listeners (Supabase Realtime WebSocket OR fallback Cloud SSE + Periodic Poll)
+  // 4. Attach Real-Time Listeners (Firebase Firestore onSnapshot OR Supabase Realtime OR fallback Cloud SSE)
   if (!centralSyncInitialized) {
     centralSyncInitialized = true;
 
-    if (isSupabaseConfigured && supabase) {
+    if (isFirebaseFirestoreEnabled) {
+      connectFirestoreRealtime();
+    } else if (isSupabaseConfigured && supabase) {
       connectSupabaseRealtime();
     }
 
-    // 4A. Fallback Global Cloud Real-Time SSE Stream (`ntfy.sh` — only used if Supabase is NOT configured)
+    // 4A. Fallback Global Cloud Real-Time SSE Stream (`ntfy.sh` — only used if neither Firebase nor Supabase is configured)
     const connectCloudSse = () => {
-      if (isSupabaseConfigured && supabase) return;
+      if (isFirebaseFirestoreEnabled || (isSupabaseConfigured && supabase)) return;
       if (typeof EventSource === 'undefined') return;
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
         emitSyncStatus({ state: 'offline' });
@@ -2645,7 +2921,9 @@ export async function synchronizeWithCentralDatabase(): Promise<void> {
 
     window.addEventListener('online', () => {
       emitSyncStatus({ state: 'syncing' });
-      if (isSupabaseConfigured && supabase) {
+      if (isFirebaseFirestoreEnabled) {
+        connectFirestoreRealtime();
+      } else if (isSupabaseConfigured && supabase) {
         connectSupabaseRealtime();
       } else {
         connectCloudSse();
@@ -3580,7 +3858,7 @@ export const AuthEngine = {
     if (oldKey && oldKey !== newKey) {
       await pushDocMutationToCentralServer(
         'delete',
-        SUPABASE_AUTH_COLLECTION,
+        isFirebaseFirestoreEnabled ? FIRESTORE_AUTH_COLLECTION : SUPABASE_AUTH_COLLECTION,
         oldKey
       );
     }
