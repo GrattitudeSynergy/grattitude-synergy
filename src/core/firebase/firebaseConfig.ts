@@ -678,41 +678,86 @@ if (typeof window !== 'undefined') {
   });
 }
 
+let deletedDocsCache: Record<string, boolean> | null = null;
+let deletedDocTimestampsCache: Record<string, number> | null = null;
+
 export function getDeletedDocsMap(): Record<string, boolean> {
+  if (deletedDocsCache) return deletedDocsCache;
   try {
     const raw = localStorage.getItem(DELETED_DOCS_KEY);
-    return raw ? JSON.parse(raw) : {};
+    deletedDocsCache = raw ? JSON.parse(raw) : {};
+    return deletedDocsCache!;
   } catch {
-    return {};
+    deletedDocsCache = {};
+    return deletedDocsCache;
   }
 }
 
 function saveDeletedDocsMap(map: Record<string, boolean>): void {
+  deletedDocsCache = { ...map };
   try {
-    localStorage.setItem(DELETED_DOCS_KEY, JSON.stringify(map));
+    localStorage.setItem(DELETED_DOCS_KEY, JSON.stringify(deletedDocsCache));
   } catch {
     // Ignore storage quota errors
   }
 }
 
 function getDeletedDocTimestamps(): Record<string, number> {
+  if (deletedDocTimestampsCache) return deletedDocTimestampsCache;
   try {
     const raw = localStorage.getItem(DELETED_DOC_TIMESTAMPS_KEY);
-    return raw ? JSON.parse(raw) : {};
+    deletedDocTimestampsCache = raw ? JSON.parse(raw) : {};
+    return deletedDocTimestampsCache!;
   } catch {
-    return {};
+    deletedDocTimestampsCache = {};
+    return deletedDocTimestampsCache;
   }
 }
 
 function saveDeletedDocTimestamps(map: Record<string, number>): void {
+  deletedDocTimestampsCache = { ...map };
   try {
-    localStorage.setItem(DELETED_DOC_TIMESTAMPS_KEY, JSON.stringify(map));
+    localStorage.setItem(DELETED_DOC_TIMESTAMPS_KEY, JSON.stringify(deletedDocTimestampsCache));
   } catch {
     // Ignore storage quota errors
   }
 }
 
 const memoryCollectionStore = new Map<string, Record<string, any>>();
+const pendingLocalStorageTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function flushCollectionToLocalStorage(collectionName: string): void {
+  const map = memoryCollectionStore.get(collectionName);
+  if (!map) return;
+  try {
+    localStorage.setItem(`${STORAGE_PREFIX}${collectionName}`, JSON.stringify(map));
+  } catch (e) {
+    // QuotaExceededError fallback: keep full payloads in memoryCollectionStore and
+    // persist a trimmed copy (preserving Leave Calculation Summary PDFs) in localStorage
+    if (collectionName === 'showup_documents') {
+      try {
+        const trimmed: Record<string, any> = {};
+        const entries = Object.entries(map).sort((a: any, b: any) =>
+          String(b[1]?.uploadedAt || '').localeCompare(String(a[1]?.uploadedAt || ''))
+        );
+        for (const [k, v] of entries) {
+          const item: any = v;
+          if (item?.category === 'Leave Calculation Summary') {
+            trimmed[k] = item;
+          } else {
+            const { fileDataUrl: _omit, ...metaOnly } = item || {};
+            trimmed[k] = metaOnly;
+          }
+        }
+        localStorage.setItem(`${STORAGE_PREFIX}${collectionName}`, JSON.stringify(trimmed));
+      } catch {
+        console.error('Storage write error (fallback):', e);
+      }
+    } else {
+      console.error('Storage write error:', e);
+    }
+  }
+}
 
 function readLocalCollection<T extends { id: string }>(collectionName: string): Record<string, T> {
   const deletedDocs = getDeletedDocsMap();
@@ -747,34 +792,15 @@ function writeLocalCollection<T extends { id: string }>(
   broadcastToTabs = true
 ): void {
   memoryCollectionStore.set(collectionName, { ...map });
-  try {
-    localStorage.setItem(`${STORAGE_PREFIX}${collectionName}`, JSON.stringify(map));
-  } catch (e) {
-    // QuotaExceededError fallback: keep full payloads in memoryCollectionStore and
-    // persist a trimmed copy (preserving Leave Calculation Summary PDFs) in localStorage
-    if (collectionName === 'showup_documents') {
-      try {
-        const trimmed: Record<string, any> = {};
-        const entries = Object.entries(map).sort((a: any, b: any) =>
-          String(b[1]?.uploadedAt || '').localeCompare(String(a[1]?.uploadedAt || ''))
-        );
-        for (const [k, v] of entries) {
-          const item: any = v;
-          if (item?.category === 'Leave Calculation Summary') {
-            trimmed[k] = item;
-          } else {
-            const { fileDataUrl: _omit, ...metaOnly } = item || {};
-            trimmed[k] = metaOnly;
-          }
-        }
-        localStorage.setItem(`${STORAGE_PREFIX}${collectionName}`, JSON.stringify(trimmed));
-      } catch {
-        console.error('Storage write error (fallback):', e);
-      }
-    } else {
-      console.error('Storage write error:', e);
-    }
-  }
+  const existingTimer = pendingLocalStorageTimers.get(collectionName);
+  if (existingTimer) clearTimeout(existingTimer);
+  pendingLocalStorageTimers.set(
+    collectionName,
+    setTimeout(() => {
+      pendingLocalStorageTimers.delete(collectionName);
+      flushCollectionToLocalStorage(collectionName);
+    }, 250)
+  );
   notifyCollectionListeners(collectionName);
   if (broadcastToTabs) {
     syncChannel?.postMessage({ type: 'COLLECTION_UPDATED', collectionName });
@@ -1764,17 +1790,118 @@ async function writePacketToFirestore(packet: Record<string, any>): Promise<bool
   }
 }
 
+function applyFirestoreCollectionBatch(
+  colName: string,
+  entries: Array<{ type: 'set' | 'delete'; docId: string; data?: any; timestamp: string }>
+): void {
+  if (entries.length === 0) return;
+
+  if (colName === FIRESTORE_AUTH_COLLECTION) {
+    const accounts = getStoredAccounts();
+    let changed = false;
+    for (const entry of entries) {
+      if (entry.type === 'delete') {
+        const k = entry.docId.toLowerCase();
+        if (accounts[k]) {
+          delete accounts[k];
+          changed = true;
+        }
+        continue;
+      }
+      if (!entry.data || typeof entry.data !== 'object') continue;
+      const k = entry.docId.toLowerCase();
+      const prev = accounts[k];
+      if (!prev || JSON.stringify(prev) !== JSON.stringify(entry.data)) {
+        accounts[k] = entry.data;
+        changed = true;
+      }
+    }
+    if (changed) {
+      saveStoredAccounts(accounts);
+    }
+    return;
+  }
+
+  const map = readLocalCollection<any>(colName);
+  const deletedDocs = getDeletedDocsMap();
+  const deletedTs = getDeletedDocTimestamps();
+  let deletedChanged = false;
+  let mapChanged = false;
+
+  for (const entry of entries) {
+    const { docId, type, data, timestamp } = entry;
+    const delKey = `${colName}:${docId}`;
+    const incomingMs = timestamp ? new Date(timestamp).getTime() : Date.now();
+
+    if (type === 'delete') {
+      if (!deletedDocs[delKey]) {
+        deletedDocs[delKey] = true;
+        deletedChanged = true;
+      }
+      deletedTs[delKey] = Math.max(deletedTs[delKey] || 0, incomingMs || Date.now());
+      if (map[docId]) {
+        delete map[docId];
+        mapChanged = true;
+      }
+      continue;
+    }
+
+    if (!data || typeof data !== 'object') continue;
+    const deletedAtMs = deletedTs[delKey] || 0;
+    if (deletedDocs[delKey] && deletedAtMs > incomingMs) {
+      continue;
+    }
+    if (deletedDocs[delKey]) {
+      delete deletedDocs[delKey];
+      deletedChanged = true;
+    }
+
+    const existing = map[docId];
+    const existingSyncIso = existing?._syncedAt || existing?.updatedAt || '';
+    const incomingSyncIso = data?._syncedAt || data?.updatedAt || timestamp || '';
+
+    // Skip if identical timestamp already in memory
+    if (existing && existingSyncIso && incomingSyncIso && existingSyncIso === incomingSyncIso) {
+      continue;
+    }
+    // Skip if local is strictly newer
+    if (existing && existingSyncIso && incomingSyncIso && existingSyncIso > incomingSyncIso) {
+      continue;
+    }
+
+    let nextDoc: any = { ...data, id: docId };
+    if (colName === 'showup_attendance' && existing) {
+      nextDoc = mergeAttendanceGpsLocations(existing, nextDoc);
+    }
+    map[docId] = nextDoc;
+    mapChanged = true;
+  }
+
+  if (deletedChanged) {
+    saveDeletedDocsMap(deletedDocs);
+    saveDeletedDocTimestamps(deletedTs);
+  }
+  if (mapChanged) {
+    writeLocalCollection(colName, map, false);
+  }
+}
+
 async function pullFromFirestore(
   mode: 'full' | 'incremental' = 'incremental'
 ): Promise<void> {
   const db = firestoreDb;
   if (!db) return;
-  // When live onSnapshot listeners are already attached, incremental polls are unnecessary
-  if (mode === 'incremental' && firestoreRealtimeConnected) {
+  // Once live Firestore onSnapshot listeners are connected, they stream every
+  // added/modified/removed doc in real time — never re-download all 2,000+ docs!
+  if (firestoreRealtimeConnected) {
+    return;
+  }
+  if (mode === 'incremental' && firestoreUnsubs.length > 0) {
     return;
   }
 
   const runPull = async () => {
+    if (firestoreRealtimeConnected) return;
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       emitSyncStatus({ state: 'offline' });
       return;
@@ -1789,26 +1916,17 @@ async function pullFromFirestore(
       await Promise.all(
         collectionsToFetch.map(async (colName) => {
           const snap = await getDocs(collection(db, colName));
+          const entries: Array<{ type: 'set' | 'delete'; docId: string; data?: any; timestamp: string }> = [];
           snap.forEach((docSnap) => {
             const data = docSnap.data();
-            if (colName === FIRESTORE_AUTH_COLLECTION) {
-              applyIncomingPacketToLocal({
-                type: 'AUTH_ACCOUNT_UPSERT',
-                emailKey: docSnap.id,
-                account: data,
-                timestamp: data?._syncedAt || data?.createdAt || new Date().toISOString(),
-              });
-            } else {
-              applyIncomingPacketToLocal({
-                type: 'DOC_MUTATION',
-                action: 'set',
-                collectionName: colName,
-                docId: docSnap.id,
-                data: { ...data, id: docSnap.id },
-                timestamp: data?._syncedAt || data?.updatedAt || new Date().toISOString(),
-              });
-            }
+            entries.push({
+              type: 'set',
+              docId: docSnap.id,
+              data,
+              timestamp: data?._syncedAt || data?.updatedAt || data?.createdAt || new Date().toISOString(),
+            });
           });
+          applyFirestoreCollectionBatch(colName, entries);
         })
       );
       emitSyncStatus({
@@ -1862,40 +1980,29 @@ function connectFirestoreRealtime(): void {
           query(collection(db, colName)),
           (snapshot) => {
             firestoreRealtimeConnected = true;
-            snapshot.docChanges().forEach((change) => {
-              const docId = change.doc.id;
-              const data = change.doc.data();
-              if (colName === FIRESTORE_AUTH_COLLECTION) {
-                if (change.type !== 'removed' && data) {
-                  applyIncomingPacketToLocal({
-                    type: 'AUTH_ACCOUNT_UPSERT',
-                    emailKey: docId,
-                    account: data,
-                    timestamp: data?._syncedAt || data?.createdAt || new Date().toISOString(),
+            const changes = snapshot.docChanges();
+            if (changes.length > 0) {
+              const entries: Array<{ type: 'set' | 'delete'; docId: string; data?: any; timestamp: string }> = [];
+              for (const change of changes) {
+                const docId = change.doc.id;
+                const data = change.doc.data();
+                if (change.type === 'removed') {
+                  entries.push({
+                    type: 'delete',
+                    docId,
+                    timestamp: new Date().toISOString(),
+                  });
+                } else {
+                  entries.push({
+                    type: 'set',
+                    docId,
+                    data,
+                    timestamp: data?._syncedAt || data?.updatedAt || data?.createdAt || new Date().toISOString(),
                   });
                 }
-                return;
               }
-
-              if (change.type === 'removed') {
-                applyIncomingPacketToLocal({
-                  type: 'DOC_MUTATION',
-                  action: 'delete',
-                  collectionName: colName,
-                  docId,
-                  timestamp: new Date().toISOString(),
-                });
-              } else {
-                applyIncomingPacketToLocal({
-                  type: 'DOC_MUTATION',
-                  action: 'set',
-                  collectionName: colName,
-                  docId,
-                  data: { ...data, id: docId },
-                  timestamp: data?._syncedAt || data?.updatedAt || new Date().toISOString(),
-                });
-              }
-            });
+              applyFirestoreCollectionBatch(colName, entries);
+            }
             emitSyncStatus({
               state: loadSyncOutbox().length > 0 ? 'syncing' : 'live',
               lastSyncedAt: new Date().toISOString(),
@@ -2905,13 +3012,20 @@ export async function synchronizeWithCentralDatabase(): Promise<void> {
     }
 
     // 4C. Fast Incremental Cloud Poll (5s) + Outbox Flush + Full Reconcile (60s)
+    // Skip redundant polls when Firebase Firestore live onSnapshot listeners are active
     setInterval(() => {
-      void flushSyncOutbox();
-      void pullCloudEventLog('incremental');
+      if (loadSyncOutbox().length > 0) {
+        void flushSyncOutbox();
+      }
+      if (!(isFirebaseFirestoreEnabled && firestoreRealtimeConnected)) {
+        void pullCloudEventLog('incremental');
+      }
     }, 5000);
 
     setInterval(() => {
-      void pullCloudEventLog('full');
+      if (!(isFirebaseFirestoreEnabled && firestoreRealtimeConnected)) {
+        void pullCloudEventLog('full');
+      }
     }, 60000);
 
     window.addEventListener('focus', () => {
