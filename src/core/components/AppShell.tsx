@@ -177,20 +177,20 @@ export const AppShell: React.FC<AppShellProps> = ({
 
   return (
     <div className="min-h-screen flex bg-neutral-50 text-neutral-900">
-      {/* LEFT SIDEBAR NAVIGATION — COLLAPSIBLE LIGHT MODE */}
+      {/* LEFT SIDEBAR NAVIGATION — COLLAPSIBLE & FROZEN ON SCROLL */}
       <aside
         className={`${
           sidebarCollapsed ? 'w-[72px]' : 'w-64'
-        } bg-white text-neutral-800 flex flex-col justify-between shrink-0 border-r border-neutral-200 transition-all duration-200 ease-in-out no-print`}
+        } sticky top-0 self-start h-screen bg-white text-neutral-800 flex flex-col shrink-0 border-r border-neutral-200 transition-all duration-200 ease-in-out no-print`}
       >
-        <div>
+        <div className="flex-1 min-h-0 flex flex-col">
           {/* Brand Banner & Collapse Toggle */}
           <div
             className={`${
               sidebarCollapsed
                 ? 'px-2 py-3 flex-col gap-2'
                 : 'px-4 py-4 justify-between gap-2'
-            } border-b border-neutral-200 flex items-center bg-neutral-50/70`}
+            } border-b border-neutral-200 flex items-center bg-neutral-50/70 shrink-0`}
           >
             <div
               className={`flex items-center ${
@@ -236,7 +236,7 @@ export const AppShell: React.FC<AppShellProps> = ({
           </div>
 
           {/* Navigation Links */}
-          <div className={`${sidebarCollapsed ? 'p-2' : 'p-3'} space-y-1`}>
+          <div className={`${sidebarCollapsed ? 'p-2' : 'p-3'} space-y-1 flex-1 overflow-y-auto`}>
             {!sidebarCollapsed && (
               <div className="px-2.5 py-1.5 text-[10px] font-bold uppercase tracking-wider text-neutral-500">
                 Enterprise Modules
@@ -347,11 +347,11 @@ export const AppShell: React.FC<AppShellProps> = ({
           </div>
         </div>
 
-        {/* User Profile Card & Sign Out (Light Mode) */}
+        {/* User Profile Card & Sign Out (Frozen at Bottom of Sidebar) */}
         <div
           className={`${
             sidebarCollapsed ? 'p-2' : 'p-3'
-          } border-t border-neutral-200 bg-neutral-50/80 space-y-2.5`}
+          } border-t border-neutral-200 bg-neutral-50/80 space-y-2.5 shrink-0`}
         >
           {sidebarCollapsed ? (
             <div
