@@ -27,7 +27,11 @@ import {
   EmptyState,
   useToast,
 } from '../components/DesignSystem';
-import { FirestoreEngine } from '../firebase/firebaseConfig';
+import {
+  AuthEngine,
+  FirestoreEngine,
+  normalizeIdentifier,
+} from '../firebase/firebaseConfig';
 import { PermissionsService } from '../services/permissionsService';
 import { AuditService } from '../services/auditService';
 import { STANDARD_DEPARTMENTS } from '../seedData';
@@ -78,7 +82,15 @@ export const MyProfilePage: React.FC<{
   const [lockConfig, setLockConfig] = useState<CompensationLockConfig | null>(null);
   const [documents, setDocuments] = useState<ShowupDocument[]>([]);
 
-  // Form states for selected employee
+  // Form states for selected employee (all profile details editable)
+  const [fullName, setFullName] = useState('');
+  const [email, setEmail] = useState('');
+  const [ecode, setEcode] = useState('');
+  const [designation, setDesignation] = useState('');
+  const [reportingManagerId, setReportingManagerId] = useState('');
+  const [dateOfJoining, setDateOfJoining] = useState('');
+  const [probationPeriodMonths, setProbationPeriodMonths] = useState<number>(3);
+  const [noticePeriodDays, setNoticePeriodDays] = useState<number>(30);
   const [department, setDepartment] = useState('');
   const [phone, setPhone] = useState('');
   const [dateOfBirth, setDateOfBirth] = useState('');
@@ -145,6 +157,14 @@ export const MyProfilePage: React.FC<{
   // Hydrate form fields ONLY when switching employees or when a newer DB snapshot arrives while NOT mid-edit.
   // This prevents background Supabase Realtime syncs from wiping out in-progress user edits!
   const hydrateFromEmployee = (emp: Employee) => {
+    setFullName(emp.name || '');
+    setEmail(emp.email || '');
+    setEcode(emp.ecode || '');
+    setDesignation(emp.designation || '');
+    setReportingManagerId(emp.reportingManagerId || '');
+    setDateOfJoining(emp.dateOfJoining || '');
+    setProbationPeriodMonths(emp.employment?.probationPeriodMonths ?? 3);
+    setNoticePeriodDays(emp.employment?.noticePeriodDays ?? 30);
     setDepartment(emp.department || '');
     setPhone(emp.personal?.phone || '');
     setDateOfBirth(emp.personal?.dateOfBirth || '');
@@ -336,10 +356,70 @@ export const MyProfilePage: React.FC<{
     e.preventDefault();
     if (!canEditProfile || savingProfile) return;
 
-    const cleanDept = department.trim();
-    if (!cleanDept) {
-      showToast('error', 'Department Required', 'Please enter a valid department.');
+    const cleanName = fullName.trim();
+    const cleanEmail = normalizeIdentifier(email.trim() || targetEmployee.email);
+    const cleanEcode = ecode.trim().toUpperCase() || targetEmployee.ecode;
+    const cleanDesignation = designation.trim();
+    const cleanDept = department.trim() || targetEmployee.department;
+
+    if (!cleanName) {
+      showToast('error', 'Name Required', 'Please enter a valid Full Legal Name.');
       return;
+    }
+    if (!cleanEmail) {
+      showToast('error', 'Email Required', 'Please enter a valid Official Corporate Email.');
+      return;
+    }
+    if (!cleanDept) {
+      showToast('error', 'Department Required', 'Please select a valid department.');
+      return;
+    }
+
+    // Duplicate checks for ecode and email against other employees
+    if (
+      allEmployees.some(
+        (emp) =>
+          emp.id !== targetEmployee.id &&
+          emp.ecode.trim().toUpperCase() === cleanEcode
+      )
+    ) {
+      showToast(
+        'error',
+        'Duplicate Employee Code',
+        `Employee Code "${cleanEcode}" is already assigned to another employee.`
+      );
+      return;
+    }
+    if (
+      allEmployees.some(
+        (emp) =>
+          emp.id !== targetEmployee.id &&
+          normalizeIdentifier(emp.email) === cleanEmail
+      )
+    ) {
+      showToast(
+        'error',
+        'Duplicate Email',
+        `Email "${cleanEmail}" is already assigned to another employee.`
+      );
+      return;
+    }
+
+    // Circular reporting guard if Reporting Manager changed
+    if (reportingManagerId) {
+      const circular = PermissionsService.checkCircularReporting(
+        targetEmployee.id,
+        reportingManagerId,
+        allEmployees
+      );
+      if (circular.isCircular) {
+        showToast(
+          'error',
+          'Circular Reporting Detected',
+          `Cannot assign this reporting manager: ${circular.chain.join(' → ')}`
+        );
+        return;
+      }
     }
 
     // Validate only the active tab's contact field so an unrelated field on another tab
@@ -373,9 +453,25 @@ export const MyProfilePage: React.FC<{
 
     setSavingProfile(true);
     try {
+      // Sync login credentials if email changed
+      if (normalizeIdentifier(targetEmployee.email) !== cleanEmail) {
+        await AuthEngine.updateEmployeeEmail(
+          targetEmployee.id,
+          targetEmployee.email,
+          cleanEmail,
+          targetEmployee.passwordHash
+        );
+      }
+
       const nowIso = new Date().toISOString();
       const updated: Employee = {
         ...targetEmployee,
+        name: cleanName,
+        email: cleanEmail,
+        ecode: cleanEcode,
+        designation: cleanDesignation || targetEmployee.designation,
+        reportingManagerId,
+        dateOfJoining: dateOfJoining.trim() || targetEmployee.dateOfJoining,
         department: cleanDept,
         personal: {
           ...targetEmployee.personal,
@@ -387,9 +483,8 @@ export const MyProfilePage: React.FC<{
         },
         employment: {
           ...targetEmployee.employment,
-          probationPeriodMonths:
-            targetEmployee.employment?.probationPeriodMonths ?? 3,
-          noticePeriodDays: targetEmployee.employment?.noticePeriodDays ?? 30,
+          probationPeriodMonths: Math.max(0, Number(probationPeriodMonths) || 0),
+          noticePeriodDays: Math.max(0, Number(noticePeriodDays) || 0),
           workLocation: workLocation.trim(),
         },
         bank: canViewStatutory && !isStatutoryBlocked
@@ -873,9 +968,14 @@ export const MyProfilePage: React.FC<{
                 <input
                   id="profile-field-name"
                   type="text"
-                  disabled
-                  value={targetEmployee.name}
-                  className={`w-full px-3 py-2 text-xs border border-neutral-200 rounded-lg bg-neutral-100 ${highlightClass(
+                  disabled={!canEditProfile}
+                  value={fullName}
+                  onChange={(e) => {
+                    setFullName(e.target.value);
+                    setIsFormDirty(true);
+                  }}
+                  placeholder="Full legal name"
+                  className={`w-full px-3 py-2 text-xs border border-neutral-300 rounded-lg bg-white disabled:bg-neutral-100 ${highlightClass(
                     'profile-field-name'
                   )}`}
                 />
@@ -886,10 +986,15 @@ export const MyProfilePage: React.FC<{
                 </label>
                 <input
                   id="profile-field-email"
-                  type="text"
-                  disabled
-                  value={targetEmployee.email}
-                  className={`w-full px-3 py-2 text-xs font-mono border border-neutral-200 rounded-lg bg-neutral-100 ${highlightClass(
+                  type="email"
+                  disabled={!canEditProfile}
+                  value={email}
+                  onChange={(e) => {
+                    setEmail(e.target.value);
+                    setIsFormDirty(true);
+                  }}
+                  placeholder="name@grattitude.in"
+                  className={`w-full px-3 py-2 text-xs font-mono border border-neutral-300 rounded-lg bg-white disabled:bg-neutral-100 ${highlightClass(
                     'profile-field-email'
                   )}`}
                 />
@@ -984,63 +1089,110 @@ export const MyProfilePage: React.FC<{
               )
             }
           >
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-              <div className="p-3 bg-neutral-50 border border-neutral-200 rounded-lg">
-                <div className="text-[11px] text-neutral-500">Employee Code</div>
-                <div className="text-sm font-mono font-bold text-neutral-900 mt-0.5">
-                  {targetEmployee.ecode}
-                </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              <div>
+                <label className="block text-xs font-bold text-neutral-700 mb-1">
+                  Employee Code
+                </label>
+                <input
+                  type="text"
+                  disabled={!canEditProfile}
+                  value={ecode}
+                  onChange={(e) => {
+                    setEcode(e.target.value);
+                    setIsFormDirty(true);
+                  }}
+                  className="w-full px-3 py-2 text-xs font-mono font-semibold border border-neutral-300 rounded-lg bg-white disabled:bg-neutral-100"
+                />
               </div>
-              <div
-                id="profile-field-designation"
-                className={`p-3 bg-neutral-50 border border-neutral-200 rounded-lg ${highlightClass(
-                  'profile-field-designation'
-                )}`}
-              >
-                <div className="text-[11px] text-neutral-500">
+              <div>
+                <label className="block text-xs font-bold text-neutral-700 mb-1">
                   Designation
-                </div>
-                <div className="text-sm font-bold text-neutral-900 mt-0.5">
-                  {targetEmployee.designation}
-                </div>
+                </label>
+                <input
+                  id="profile-field-designation"
+                  type="text"
+                  disabled={!canEditProfile}
+                  value={designation}
+                  onChange={(e) => {
+                    setDesignation(e.target.value);
+                    setIsFormDirty(true);
+                  }}
+                  placeholder="e.g. Senior Analyst"
+                  className={`w-full px-3 py-2 text-xs border border-neutral-300 rounded-lg bg-white disabled:bg-neutral-100 ${highlightClass(
+                    'profile-field-designation'
+                  )}`}
+                />
               </div>
-              <div className="p-3 bg-sky-50/70 border border-sky-200 rounded-lg">
-                <div className="text-[11px] font-semibold text-sky-700">
+              <div>
+                <label className="block text-xs font-bold text-neutral-700 mb-1">
                   Reporting Manager
-                </div>
-                <div className="text-sm font-bold text-neutral-900 mt-0.5">
-                  {managerRecord
-                    ? `${managerRecord.name} (${managerRecord.ecode})`
-                    : 'Executive Root (None)'}
-                </div>
-                {managerRecord && (
-                  <div className="text-[11px] text-neutral-600 mt-0.5">
-                    {managerRecord.designation} •{' '}
-                    <span className="font-mono">{managerRecord.email}</span>
-                  </div>
-                )}
+                </label>
+                <select
+                  disabled={!canEditProfile}
+                  value={reportingManagerId}
+                  onChange={(e) => {
+                    setReportingManagerId(e.target.value);
+                    setIsFormDirty(true);
+                  }}
+                  className="w-full px-3 py-2 text-xs font-medium border border-neutral-300 rounded-lg bg-white disabled:bg-neutral-100"
+                >
+                  <option value="">-- Executive Root (None) --</option>
+                  {allEmployees
+                    .filter((emp) => emp.id !== targetEmployee.id)
+                    .map((emp) => (
+                      <option key={emp.id} value={emp.id}>
+                        {emp.name} ({emp.ecode})
+                      </option>
+                    ))}
+                </select>
               </div>
-              <div className="p-3 bg-neutral-50 border border-neutral-200 rounded-lg">
-                <div className="text-[11px] text-neutral-500">
-                  Date of Joining
-                </div>
-                <div className="text-sm font-mono font-bold text-neutral-900 mt-0.5">
-                  {targetEmployee.dateOfJoining}
-                </div>
+              <div>
+                <label className="block text-xs font-bold text-neutral-700 mb-1">
+                  Date of Joining (DOJ)
+                </label>
+                <input
+                  type="date"
+                  disabled={!canEditProfile}
+                  value={dateOfJoining}
+                  onChange={(e) => {
+                    setDateOfJoining(e.target.value);
+                    setIsFormDirty(true);
+                  }}
+                  className="w-full px-3 py-2 text-xs font-mono border border-neutral-300 rounded-lg bg-white disabled:bg-neutral-100"
+                />
               </div>
-              <div className="p-3 bg-neutral-50 border border-neutral-200 rounded-lg">
-                <div className="text-[11px] text-neutral-500">
-                  Probation Period
-                </div>
-                <div className="text-sm font-bold text-neutral-900 mt-0.5">
-                  {targetEmployee.employment?.probationPeriodMonths ?? 3} Months
-                </div>
+              <div>
+                <label className="block text-xs font-bold text-neutral-700 mb-1">
+                  Probation Period (Months)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  disabled={!canEditProfile}
+                  value={probationPeriodMonths}
+                  onChange={(e) => {
+                    setProbationPeriodMonths(Number(e.target.value));
+                    setIsFormDirty(true);
+                  }}
+                  className="w-full px-3 py-2 text-xs font-mono border border-neutral-300 rounded-lg bg-white disabled:bg-neutral-100"
+                />
               </div>
-              <div className="p-3 bg-neutral-50 border border-neutral-200 rounded-lg">
-                <div className="text-[11px] text-neutral-500">Notice Period</div>
-                <div className="text-sm font-bold text-neutral-900 mt-0.5">
-                  {targetEmployee.employment?.noticePeriodDays ?? 30} Days
-                </div>
+              <div>
+                <label className="block text-xs font-bold text-neutral-700 mb-1">
+                  Notice Period (Days)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  disabled={!canEditProfile}
+                  value={noticePeriodDays}
+                  onChange={(e) => {
+                    setNoticePeriodDays(Number(e.target.value));
+                    setIsFormDirty(true);
+                  }}
+                  className="w-full px-3 py-2 text-xs font-mono border border-neutral-300 rounded-lg bg-white disabled:bg-neutral-100"
+                />
               </div>
             </div>
 

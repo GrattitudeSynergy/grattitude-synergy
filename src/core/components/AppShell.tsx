@@ -18,6 +18,8 @@ import {
   PanelLeftOpen,
   RefreshCw,
   WifiOff,
+  GraduationCap,
+  Receipt,
 } from 'lucide-react';
 import {
   FirestoreEngine,
@@ -303,8 +305,8 @@ export const AppShell: React.FC<AppShellProps> = ({
               );
             })}
 
-            {/* Company Policy PDF Button */}
-            <div className="pt-2 mt-2 border-t border-neutral-200">
+            {/* Company Policy PDF Button + Quick External Links */}
+            <div className="pt-2 mt-2 border-t border-neutral-200 space-y-1">
               <button
                 type="button"
                 onClick={() => setPolicyModalOpen(true)}
@@ -343,6 +345,86 @@ export const AppShell: React.FC<AppShellProps> = ({
                   <ChevronRight className="w-3.5 h-3.5 shrink-0 text-neutral-400" />
                 )}
               </button>
+
+              <a
+                href="https://www.ecodemy.online/"
+                target="_blank"
+                rel="noopener noreferrer"
+                title={
+                  sidebarCollapsed
+                    ? 'Ecodemy — Learning Portal (Opens in new tab)'
+                    : undefined
+                }
+                aria-label="Ecodemy"
+                className={`w-full flex items-center ${
+                  sidebarCollapsed
+                    ? 'justify-center px-2 py-2.5'
+                    : 'justify-between px-3 py-2.5 text-left'
+                } rounded-lg border transition-all cursor-pointer bg-white text-neutral-700 border-transparent hover:bg-neutral-100 hover:text-neutral-900`}
+              >
+                <div
+                  className={`flex items-center ${
+                    sidebarCollapsed ? 'justify-center' : 'gap-3 min-w-0'
+                  }`}
+                >
+                  <span className="shrink-0 text-sky-600">
+                    <GraduationCap className="w-4 h-4" />
+                  </span>
+                  {!sidebarCollapsed && (
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold leading-tight truncate">
+                        Ecodemy
+                      </div>
+                      <div className="text-[10px] text-neutral-500 truncate mt-0.5">
+                        ecodemy.online
+                      </div>
+                    </div>
+                  )}
+                </div>
+                {!sidebarCollapsed && (
+                  <ExternalLink className="w-3.5 h-3.5 shrink-0 text-neutral-400" />
+                )}
+              </a>
+
+              <a
+                href="https://forms.blue.cc/f/cmdcq7a3o0djyqu2jwryhx494"
+                target="_blank"
+                rel="noopener noreferrer"
+                title={
+                  sidebarCollapsed
+                    ? 'Reimbursement — Submit Claim Form (Opens in new tab)'
+                    : undefined
+                }
+                aria-label="Reimbursement"
+                className={`w-full flex items-center ${
+                  sidebarCollapsed
+                    ? 'justify-center px-2 py-2.5'
+                    : 'justify-between px-3 py-2.5 text-left'
+                } rounded-lg border transition-all cursor-pointer bg-white text-neutral-700 border-transparent hover:bg-neutral-100 hover:text-neutral-900`}
+              >
+                <div
+                  className={`flex items-center ${
+                    sidebarCollapsed ? 'justify-center' : 'gap-3 min-w-0'
+                  }`}
+                >
+                  <span className="shrink-0 text-amber-600">
+                    <Receipt className="w-4 h-4" />
+                  </span>
+                  {!sidebarCollapsed && (
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold leading-tight truncate">
+                        Reimbursement
+                      </div>
+                      <div className="text-[10px] text-neutral-500 truncate mt-0.5">
+                        Expense Claim Form
+                      </div>
+                    </div>
+                  )}
+                </div>
+                {!sidebarCollapsed && (
+                  <ExternalLink className="w-3.5 h-3.5 shrink-0 text-neutral-400" />
+                )}
+              </a>
             </div>
           </div>
         </div>
