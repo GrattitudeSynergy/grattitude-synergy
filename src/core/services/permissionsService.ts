@@ -99,6 +99,13 @@ export const PermissionsService = {
     return employee?.role === 'Admin' || employee?.role === 'CEO';
   },
 
+  canViewEmployeeKpiProgress(employee: Employee | null): boolean {
+    if (!employee) return false;
+    if (this.isAdminOrCEO(employee)) return true;
+    const nameLower = (employee.name || '').trim().toLowerCase();
+    return nameLower.includes('akshay pahade');
+  },
+
   canViewMonthlyAttendanceRegister(employee: Employee | null): boolean {
     if (!employee) return false;
     if (employee.role === 'Admin' || employee.role === 'CEO') return true;

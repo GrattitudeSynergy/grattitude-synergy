@@ -211,7 +211,10 @@ export const App: React.FC = () => {
             )}
 
             {safeRoute === '/employee-management' && (
-              <EmployeeMasterList currentEmployee={currentEmployee} />
+              <EmployeeMasterList
+                currentEmployee={currentEmployee}
+                fiscalYear={fiscalYear}
+              />
             )}
           </Suspense>
         </AppShell>
