@@ -513,9 +513,14 @@ export const PerformModule: React.FC<{
       details: `${sc.employeeName} submitted ${sc.fiscalYear} ${sc.quarter} self-evaluation (${formatScoreOutOf5(totalWeightedScore)}) to manager.`,
     });
 
-    if (sc.reportingManagerId) {
+    const currentManager = PermissionsService.getReportingManager(
+      currentEmployee,
+      employees
+    );
+    const managerRecipientId = currentManager?.id || sc.reportingManagerId;
+    if (managerRecipientId) {
       await NotificationService.create({
-        recipientId: sc.reportingManagerId,
+        recipientId: managerRecipientId,
         title: 'Quarterly Self-Evaluation Submitted',
         message: `${sc.employeeName} (${sc.employeeEcode}) submitted their ${fiscalYear} ${sc.quarter} KPI self-evaluation for Manager Review.`,
         route: '/perform',
@@ -831,13 +836,20 @@ export const PerformModule: React.FC<{
       : []),
   ];
 
-  // Team scorecards for Manager Team Hub (direct reports only — never expose a manager's own reviewed scorecard here)
+  // Team scorecards for Manager Team Hub (direct reports only — resolves against current Employee Directory reportingManagerId)
   const teamScorecards = cycleScorecards.filter((sc) => {
     const isDirectReport =
       isAdmin ||
       isCEO ||
-      (sc.reportingManagerId === currentEmployee.id &&
-        sc.employeeId !== currentEmployee.id);
+      PermissionsService.isReportingManagerOfRequest(
+        currentEmployee,
+        {
+          employeeId: sc.employeeId,
+          employeeName: sc.employeeName,
+          reportingManagerId: sc.reportingManagerId,
+        },
+        employees
+      );
     const matchesStage =
       managerStageFilter === 'ALL' || sc.status === managerStageFilter;
     return isDirectReport && matchesStage;

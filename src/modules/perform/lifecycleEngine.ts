@@ -40,10 +40,19 @@ export function getLifecycleLabel(status: AppraisalLifecycleStatus): string {
   return LIFECYCLE_STAGE_LABELS[status] || status;
 }
 
+export function isPlaceholderKpiItem(item: {
+  title?: string;
+  weightage?: number;
+}): boolean {
+  const titleLower = String(item.title || '').trim().toLowerCase();
+  const weight = Number(item.weightage ?? 0);
+  return weight <= 0 && (titleLower === '' || titleLower === 'none');
+}
+
 export const LifecycleEngine = {
   /**
    * Validates if an Employee can submit their scorecard from 'Draft' to 'Submitted to Manager'.
-   * Requires a valid 0–5 self-score AND self-review justification on all KPIs.
+   * Requires a valid 0–5 self-score AND self-review justification on all active (non-placeholder) KPIs.
    */
   validateEmployeeSelfSubmission(scorecard: PerformScorecard): {
     valid: boolean;
@@ -56,7 +65,9 @@ export const LifecycleEngine = {
       };
     }
 
-    const missingScore = scorecard.items.find((item) => {
+    const activeItems = scorecard.items.filter((item) => !isPlaceholderKpiItem(item));
+
+    const missingScore = activeItems.find((item) => {
       const s = getCleanSelfScore(item, scorecard.status);
       return s === null || !Number.isFinite(s) || s < 0 || s > MAX_SCORE;
     });
@@ -67,13 +78,13 @@ export const LifecycleEngine = {
       };
     }
 
-    const missingJustification = scorecard.items.find(
+    const missingJustification = activeItems.find(
       (item) => !item.selfJustification || item.selfJustification.trim().length < 3
     );
     if (missingJustification) {
       return {
         valid: false,
-        error: `Mandatory self-review justification is missing for KPI "${missingJustification.title}". All KPIs require justification notes before submission.`,
+        error: `Mandatory self-review justification is missing for KPI "${missingJustification.title}". All active KPIs require justification notes before submission.`,
       };
     }
 
@@ -87,7 +98,8 @@ export const LifecycleEngine = {
     valid: boolean;
     error?: string;
   } {
-    const missingMgr = scorecard.items.find((item) => {
+    const activeItems = scorecard.items.filter((item) => !isPlaceholderKpiItem(item));
+    const missingMgr = activeItems.find((item) => {
       const m = getCleanManagerScore(item);
       return m === null || !Number.isFinite(m) || m < 0 || m > MAX_SCORE;
     });
@@ -107,7 +119,8 @@ export const LifecycleEngine = {
     valid: boolean;
     error?: string;
   } {
-    const missingCeo = scorecard.items.find((item) => {
+    const activeItems = scorecard.items.filter((item) => !isPlaceholderKpiItem(item));
+    const missingCeo = activeItems.find((item) => {
       const c = getCleanCeoScore(item);
       return c === null || !Number.isFinite(c) || c < 0 || c > MAX_SCORE;
     });
