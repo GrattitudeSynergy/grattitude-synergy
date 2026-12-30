@@ -75,6 +75,7 @@ let primaryAuth: Auth | null = null;
 try {
   primaryApp = getApps().length === 0 ? initializeApp(firebaseConfig) : getApps()[0];
   firestoreDb = initializeFirestore(primaryApp, {
+    experimentalAutoDetectLongPolling: true,
     localCache: persistentLocalCache({
       tabManager: persistentMultipleTabManager(),
     }),
@@ -1154,6 +1155,7 @@ let cloudEventLogPullPromise: Promise<void> = Promise.resolve();
 let cloudRateLimitRetryCount = 0;
 let lastCloudPullTriggeredAt = 0;
 let outboxFlushInFlight = false;
+let outboxFlushStartedAt = 0;
 let cloudSseReconnectDelayMs = 2000;
 let cloudSseInstance: EventSource | null = null;
 const SYNC_CLIENT_ID = `gs_client_${Math.random().toString(36).slice(2, 10)}_${Date.now().toString(36)}`;
@@ -1689,16 +1691,38 @@ let firestoreUnsubs: Array<() => void> = [];
 let firestoreRealtimeConnected = false;
 let firestorePullInFlight: Promise<void> = Promise.resolve();
 
-function stripUndefinedForFirestore(value: any): any {
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+function stripUndefinedForFirestore(value: any, inArray: boolean = false): any {
   if (value === undefined) return null;
   if (value === null || typeof value !== 'object') return value;
   if (Array.isArray(value)) {
-    return value.map((item) => (item === undefined ? null : stripUndefinedForFirestore(item)));
+    // Firestore rejects nested arrays (array directly inside an array)
+    if (inArray) {
+      return JSON.stringify(value);
+    }
+    return value.map((item) =>
+      item === undefined ? null : stripUndefinedForFirestore(item, true)
+    );
   }
   const out: Record<string, any> = {};
   for (const [k, v] of Object.entries(value)) {
-    if (v !== undefined) {
-      out[k] = stripUndefinedForFirestore(v);
+    if (k !== '' && v !== undefined) {
+      out[k] = stripUndefinedForFirestore(v, false);
     }
   }
   return out;
@@ -1708,7 +1732,11 @@ async function ensureFirebaseAuthReady(): Promise<boolean> {
   if (!primaryAuth) return false;
   if (primaryAuth.currentUser) return true;
   if (!firebaseAuthReadyPromise) {
-    firebaseAuthReadyPromise = signInAnonymously(primaryAuth)
+    firebaseAuthReadyPromise = withTimeout(
+      signInAnonymously(primaryAuth),
+      10000,
+      'Firebase anonymous auth'
+    )
       .then(() => true)
       .catch((err) => {
         console.warn('Firebase anonymous auth notice:', err);
@@ -1721,20 +1749,47 @@ async function ensureFirebaseAuthReady(): Promise<boolean> {
   return firebaseAuthReadyPromise;
 }
 
-async function writePacketToFirestore(packet: Record<string, any>): Promise<boolean> {
-  if (!firestoreDb) return false;
+interface FirestoreWriteResult {
+  ok: boolean;
+  permanent?: boolean;
+  error?: string;
+}
+
+function isPermanentFirestoreError(err: any): boolean {
+  const code = String(err?.code || '').toLowerCase();
+  const msg = String(err?.message || '').toLowerCase();
+  return (
+    code.includes('invalid-argument') ||
+    code.includes('permission-denied') ||
+    code.includes('failed-precondition') ||
+    msg.includes('exceeds the maximum allowed size') ||
+    msg.includes('nested arrays are not supported') ||
+    msg.includes('invalid data') ||
+    msg.includes('document path')
+  );
+}
+
+async function writePacketToFirestore(packet: Record<string, any>): Promise<FirestoreWriteResult> {
+  if (!firestoreDb) return { ok: false, error: 'Firestore not initialized' };
   const authOk = await ensureFirebaseAuthReady();
-  if (!authOk) return false;
+  if (!authOk) return { ok: false, error: 'Firebase auth not ready' };
   const nowIso = packet.timestamp || new Date().toISOString();
 
   try {
     if (packet.type === 'DOC_MUTATION' && packet.collectionName && packet.docId) {
       const colName = String(packet.collectionName);
-      const safeDocId = String(packet.docId).replace(/\//g, '__');
+      const safeDocId = String(packet.docId).replace(/\//g, '__').trim();
+      if (!safeDocId) {
+        return { ok: false, permanent: true, error: 'Empty document ID' };
+      }
 
       if (packet.action === 'delete') {
-        await deleteDoc(doc(firestoreDb, colName, safeDocId));
-        return true;
+        await withTimeout(
+          deleteDoc(doc(firestoreDb, colName, safeDocId)),
+          10000,
+          `deleteDoc ${colName}/${safeDocId}`
+        );
+        return { ok: true };
       }
 
       let fullData = packet.data;
@@ -1750,18 +1805,37 @@ async function writePacketToFirestore(packet: Record<string, any>): Promise<bool
         id: safeDocId,
         _syncedAt: nowIso,
       });
-      await setDoc(doc(firestoreDb, colName, safeDocId), cleanPayload, { merge: false });
-      return true;
+
+      // Guard against Firestore's 1 MiB document size limit so oversized uploads don't wedge the queue
+      const approxBytes = JSON.stringify(cleanPayload).length;
+      if (approxBytes > 980_000) {
+        console.error(
+          `Firestore doc ${colName}/${safeDocId} is ~${Math.round(approxBytes / 1024)}KB (exceeds 1MB Firestore limit).`
+        );
+        return { ok: false, permanent: true, error: 'Document exceeds 1MB Firestore limit' };
+      }
+
+      await withTimeout(
+        setDoc(doc(firestoreDb, colName, safeDocId), cleanPayload, { merge: false }),
+        10000,
+        `setDoc ${colName}/${safeDocId}`
+      );
+      return { ok: true };
     }
 
     if (packet.type === 'AUTH_ACCOUNT_UPSERT' && packet.emailKey && packet.account) {
-      const safeKey = String(packet.emailKey).toLowerCase().replace(/\//g, '__');
-      await setDoc(
-        doc(firestoreDb, FIRESTORE_AUTH_COLLECTION, safeKey),
-        stripUndefinedForFirestore({ ...packet.account, _syncedAt: nowIso }),
-        { merge: false }
+      const safeKey = String(packet.emailKey).toLowerCase().replace(/\//g, '__').trim();
+      if (!safeKey) return { ok: false, permanent: true, error: 'Empty auth key' };
+      await withTimeout(
+        setDoc(
+          doc(firestoreDb, FIRESTORE_AUTH_COLLECTION, safeKey),
+          stripUndefinedForFirestore({ ...packet.account, _syncedAt: nowIso }),
+          { merge: false }
+        ),
+        10000,
+        `setDoc ${FIRESTORE_AUTH_COLLECTION}/${safeKey}`
       );
-      return true;
+      return { ok: true };
     }
 
     if (
@@ -1771,23 +1845,31 @@ async function writePacketToFirestore(packet: Record<string, any>): Promise<bool
       packet.deletedIds.length > 0
     ) {
       const colName = String(packet.collectionName);
-      await Promise.all(
-        packet.deletedIds
-          .map((id: any) => String(id || '').trim().replace(/\//g, '__'))
-          .filter(Boolean)
-          .map((docId: string) => deleteDoc(doc(firestoreDb!, colName, docId)))
+      await withTimeout(
+        Promise.all(
+          packet.deletedIds
+            .map((id: any) => String(id || '').trim().replace(/\//g, '__'))
+            .filter(Boolean)
+            .map((docId: string) => deleteDoc(doc(firestoreDb!, colName, docId)))
+        ),
+        10000,
+        `deleteBatch ${colName}`
       );
-      return true;
+      return { ok: true };
     }
 
     if (packet.type === 'SYNC_REQUEST') {
-      return true;
+      return { ok: true };
     }
 
-    return true;
-  } catch (err) {
-    console.warn('Firestore write failed:', err);
-    return false;
+    return { ok: true };
+  } catch (err: any) {
+    console.warn('Firestore write failed:', err?.code || '', err?.message || err);
+    return {
+      ok: false,
+      permanent: isPermanentFirestoreError(err),
+      error: err?.message || String(err),
+    };
   }
 }
 
@@ -2084,7 +2166,8 @@ function connectFirestoreRealtime(): void {
 
 async function sendSingleCloudPacket(packet: Record<string, any>): Promise<boolean> {
   if (isFirebaseFirestoreEnabled) {
-    return writePacketToFirestore(packet);
+    const res = await writePacketToFirestore(packet);
+    return res.ok;
   }
   if (isSupabaseConfigured && supabase) {
     return writePacketToSupabase(packet);
@@ -2146,7 +2229,8 @@ async function sendSingleCloudPacket(packet: Record<string, any>): Promise<boole
 }
 
 async function flushSyncOutbox(): Promise<void> {
-  if (outboxFlushInFlight) return;
+  // Auto-recover if a previous flush somehow stalled > 20s
+  if (outboxFlushInFlight && Date.now() - outboxFlushStartedAt < 20000) return;
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     emitSyncStatus({ state: 'offline' });
     return;
@@ -2156,21 +2240,32 @@ async function flushSyncOutbox(): Promise<void> {
   if (queue.length === 0) return;
 
   outboxFlushInFlight = true;
+  outboxFlushStartedAt = Date.now();
   emitSyncStatus({ state: 'syncing' });
   try {
     while (queue.length > 0) {
       const head = queue[0];
-      const ok = await sendSingleCloudPacket(head.packet);
+      let ok = false;
+      let permanent = false;
+
+      if (isFirebaseFirestoreEnabled) {
+        const res = await writePacketToFirestore(head.packet);
+        ok = res.ok;
+        permanent = Boolean(res.permanent);
+      } else {
+        ok = await sendSingleCloudPacket(head.packet);
+      }
+
       if (!ok) {
         const isOnline = typeof navigator === 'undefined' || navigator.onLine;
         const nextAttempts = (head.attempts || 0) + 1;
-        // Prevent a single permanently-invalid packet (e.g., >1MB Firestore doc) from
-        // wedging the entire sync outbox forever while online.
-        if (isOnline && nextAttempts >= 5) {
+        // Immediately drop permanently invalid packets (e.g., >1MB doc) or after 3 failed retries online
+        if (permanent || (isOnline && nextAttempts >= 3)) {
           console.error(
-            'Dropping un-syncable outbox packet after 5 failed attempts to unblock sync queue:',
+            'Dropping un-syncable outbox packet to unblock sync queue:',
             head.packet?.collectionName,
-            head.packet?.docId
+            head.packet?.docId,
+            permanent ? '(permanent error)' : '(max retries)'
           );
           const cleaned = loadSyncOutbox().filter((item) => item.mutationId !== head.mutationId);
           saveSyncOutbox(cleaned);
