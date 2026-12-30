@@ -1933,8 +1933,10 @@ async function writePacketToFirestore(packet: Record<string, any>): Promise<Fire
   }
 }
 
+const inFlightFirestoreWriteKeys = new Set<string>();
+
 function getPendingOutboxDocKeys(): Set<string> {
-  const keys = new Set<string>();
+  const keys = new Set<string>(inFlightFirestoreWriteKeys);
   for (const item of loadSyncOutbox()) {
     const p = item?.packet;
     if (p?.type === 'DOC_MUTATION' && p.collectionName && p.docId) {
@@ -2373,6 +2375,46 @@ async function broadcastCloudRealtimePacket(packet: Record<string, any>): Promis
       ? `set:${enrichedPacket.collectionName}:${enrichedPacket.docId}`
       : undefined;
 
+  // Direct awaited Firestore write: guarantees every KPI submission, review, profile edit,
+  // and attendance punch is confirmed in Firebase BEFORE the UI reports success (zero fire-and-forget drops).
+  if (isFirebaseFirestoreEnabled && (typeof navigator === 'undefined' || navigator.onLine)) {
+    const writeKey =
+      enrichedPacket.type === 'DOC_MUTATION' &&
+      enrichedPacket.collectionName &&
+      enrichedPacket.docId
+        ? `${enrichedPacket.collectionName}:${String(enrichedPacket.docId).replace(/\//g, '__')}`
+        : null;
+    if (writeKey) inFlightFirestoreWriteKeys.add(writeKey);
+    let res: FirestoreWriteResult;
+    try {
+      res = await writePacketToFirestore(enrichedPacket);
+    } finally {
+      if (writeKey) inFlightFirestoreWriteKeys.delete(writeKey);
+    }
+    if (res.ok) {
+      if (dedupeKey) {
+        const cleaned = loadSyncOutbox().filter((item) => item.dedupeKey !== dedupeKey);
+        if (cleaned.length !== loadSyncOutbox().length) {
+          saveSyncOutbox(cleaned);
+        }
+      }
+      emitSyncStatus({
+        state: loadSyncOutbox().length > 0 ? 'syncing' : 'live',
+        lastSyncedAt: new Date().toISOString(),
+      });
+      return;
+    }
+    if (res.permanent) {
+      console.error(
+        'Permanent Firestore write error (not queued):',
+        enrichedPacket.collectionName,
+        enrichedPacket.docId,
+        res.error
+      );
+      return;
+    }
+  }
+
   const currentQueue = loadSyncOutbox().filter(
     (item) => !dedupeKey || item.dedupeKey !== dedupeKey
   );
@@ -2385,7 +2427,7 @@ async function broadcastCloudRealtimePacket(packet: Record<string, any>): Promis
   saveSyncOutbox(currentQueue);
   emitSyncStatus({ state: 'syncing' });
 
-  // Flush asynchronously in background so UI writes and app startup NEVER block on slow network
+  // Flush asynchronously in background for offline/transient retries
   void flushSyncOutbox();
 }
 

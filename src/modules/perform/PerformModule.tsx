@@ -468,17 +468,17 @@ export const PerformModule: React.FC<{
       updatedAt: new Date().toISOString(),
     };
 
-    await FirestoreEngine.setDocument(
-      'perform_scorecards',
-      updatedSc.id,
-      updatedSc
-    );
     if (reviewingScorecard?.id === updatedSc.id) {
       setReviewingScorecard(updatedSc);
     }
     if (targetModalSc?.id === updatedSc.id) {
       setTargetModalSc(updatedSc);
     }
+    await FirestoreEngine.setDocument(
+      'perform_scorecards',
+      updatedSc.id,
+      updatedSc
+    );
   };
 
   /**
