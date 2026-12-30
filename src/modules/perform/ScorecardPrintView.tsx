@@ -154,6 +154,7 @@ export const ScorecardPrintView: React.FC<{
 
         {/* KPI Matrix Table */}
         <Table
+          allowHorizontalScroll
           headers={[
             '#',
             'KPI & Performance Pillar',

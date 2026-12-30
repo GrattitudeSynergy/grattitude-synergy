@@ -893,6 +893,7 @@ export const AdminConfigTab: React.FC<{
         </div>
 
         <Table
+          allowHorizontalScroll
           headers={[
             'Code',
             'KPI Title & Description',

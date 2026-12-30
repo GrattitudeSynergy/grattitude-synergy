@@ -1283,6 +1283,7 @@ export const PerformModule: React.FC<{
                   }
                 >
                   <Table
+                    allowHorizontalScroll
                     headers={[
                       '#',
                       'KPI & Pillar',
@@ -1558,6 +1559,7 @@ export const PerformModule: React.FC<{
             />
           ) : (
             <Table
+              allowHorizontalScroll
               headers={[
                 'Employee & Quarter',
                 'Level & Dept',
@@ -1694,6 +1696,7 @@ export const PerformModule: React.FC<{
             />
           ) : (
             <Table
+              allowHorizontalScroll
               headers={[
                 'Employee & Quarter',
                 'Department & Level',
@@ -1881,6 +1884,7 @@ export const PerformModule: React.FC<{
         {targetModalSc && (
           <div className="space-y-4">
             <Table
+              allowHorizontalScroll
               headers={[
                 'KPI Title & Description',
                 'Weight',
@@ -2108,6 +2112,7 @@ export const PerformModule: React.FC<{
               </div>
 
               <Table
+                allowHorizontalScroll
                 headers={[
                   'KPI Title & Employee Justification',
                   'Target / Achieved',

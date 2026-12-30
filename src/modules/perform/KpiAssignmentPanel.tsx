@@ -1399,6 +1399,7 @@ export const KpiAssignmentPanel: React.FC<{
           </div>
 
           <Table
+            allowHorizontalScroll
             headers={[
               '#',
               'KPI Title',

@@ -177,9 +177,14 @@ export const Table: React.FC<{
   headers: React.ReactNode[];
   children: React.ReactNode;
   className?: string;
-}> = ({ headers, children, className = '' }) => {
+  allowHorizontalScroll?: boolean;
+}> = ({ headers, children, className = '', allowHorizontalScroll = false }) => {
   return (
-    <div className={`overflow-x-hidden border border-neutral-200 rounded-xl bg-white ${className}`}>
+    <div
+      className={`${
+        allowHorizontalScroll ? 'overflow-x-auto' : 'overflow-x-hidden'
+      } border border-neutral-200 rounded-xl bg-white ${className}`}
+    >
       <table className="w-full table-auto text-left border-collapse">
         <thead>
           <tr className="bg-neutral-50 border-b border-neutral-200">
