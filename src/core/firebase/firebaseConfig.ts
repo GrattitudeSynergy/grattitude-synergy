@@ -1211,6 +1211,7 @@ interface QueuedOutboxPacket {
   dedupeKey?: string;
   packet: Record<string, any>;
   enqueuedAt: number;
+  attempts?: number;
 }
 
 function loadSyncOutbox(): QueuedOutboxPacket[] {
@@ -1790,9 +1791,21 @@ async function writePacketToFirestore(packet: Record<string, any>): Promise<bool
   }
 }
 
+function getPendingOutboxDocKeys(): Set<string> {
+  const keys = new Set<string>();
+  for (const item of loadSyncOutbox()) {
+    const p = item?.packet;
+    if (p?.type === 'DOC_MUTATION' && p.collectionName && p.docId) {
+      keys.add(`${p.collectionName}:${String(p.docId).replace(/\//g, '__')}`);
+    }
+  }
+  return keys;
+}
+
 function applyFirestoreCollectionBatch(
   colName: string,
-  entries: Array<{ type: 'set' | 'delete'; docId: string; data?: any; timestamp: string }>
+  entries: Array<{ type: 'set' | 'delete'; docId: string; data?: any; timestamp: string }>,
+  options?: { fromServer?: boolean }
 ): void {
   if (entries.length === 0) return;
 
@@ -1825,6 +1838,8 @@ function applyFirestoreCollectionBatch(
   const map = readLocalCollection<any>(colName);
   const deletedDocs = getDeletedDocsMap();
   const deletedTs = getDeletedDocTimestamps();
+  const pendingOutboxKeys = getPendingOutboxDocKeys();
+  const isFromServer = options?.fromServer !== false;
   let deletedChanged = false;
   let mapChanged = false;
 
@@ -1832,6 +1847,11 @@ function applyFirestoreCollectionBatch(
     const { docId, type, data, timestamp } = entry;
     const delKey = `${colName}:${docId}`;
     const incomingMs = timestamp ? new Date(timestamp).getTime() : Date.now();
+
+    // Never overwrite a document that has an unsent local mutation waiting in the outbox
+    if (pendingOutboxKeys.has(delKey)) {
+      continue;
+    }
 
     if (type === 'delete') {
       if (!deletedDocs[delKey]) {
@@ -1848,7 +1868,7 @@ function applyFirestoreCollectionBatch(
 
     if (!data || typeof data !== 'object') continue;
     const deletedAtMs = deletedTs[delKey] || 0;
-    if (deletedDocs[delKey] && deletedAtMs > incomingMs) {
+    if (!isFromServer && deletedDocs[delKey] && deletedAtMs > incomingMs) {
       continue;
     }
     if (deletedDocs[delKey]) {
@@ -1860,12 +1880,24 @@ function applyFirestoreCollectionBatch(
     const existingSyncIso = existing?._syncedAt || existing?.updatedAt || '';
     const incomingSyncIso = data?._syncedAt || data?.updatedAt || timestamp || '';
 
-    // Skip if identical timestamp already in memory
-    if (existing && existingSyncIso && incomingSyncIso && existingSyncIso === incomingSyncIso) {
+    // Fast skip only if timestamps match AND content hasn't changed
+    if (
+      existing &&
+      existingSyncIso &&
+      incomingSyncIso &&
+      existingSyncIso === incomingSyncIso
+    ) {
       continue;
     }
-    // Skip if local is strictly newer
-    if (existing && existingSyncIso && incomingSyncIso && existingSyncIso > incomingSyncIso) {
+    // For cached/offline snapshots only, don't regress a strictly newer local timestamp.
+    // For live Firestore server snapshots, Firestore is authoritative (eliminates cross-device clock skew drops).
+    if (
+      !isFromServer &&
+      existing &&
+      existingSyncIso &&
+      incomingSyncIso &&
+      existingSyncIso > incomingSyncIso
+    ) {
       continue;
     }
 
@@ -1887,21 +1919,26 @@ function applyFirestoreCollectionBatch(
 }
 
 async function pullFromFirestore(
-  mode: 'full' | 'incremental' = 'incremental'
+  mode: 'full' | 'incremental' = 'incremental',
+  forceRefresh: boolean = false
 ): Promise<void> {
   const db = firestoreDb;
   if (!db) return;
-  // Once live Firestore onSnapshot listeners are connected, they stream every
-  // added/modified/removed doc in real time — never re-download all 2,000+ docs!
-  if (firestoreRealtimeConnected) {
+  // Once live Firestore onSnapshot listeners are connected, skip automatic
+  // background polls — but ALWAYS honor explicit manual Sync (`forceRefresh=true`).
+  if (!forceRefresh && firestoreRealtimeConnected) {
+    emitSyncStatus({
+      state: loadSyncOutbox().length > 0 ? 'syncing' : 'live',
+      lastSyncedAt: new Date().toISOString(),
+    });
     return;
   }
-  if (mode === 'incremental' && firestoreUnsubs.length > 0) {
+  if (!forceRefresh && mode === 'incremental' && firestoreUnsubs.length > 0) {
     return;
   }
 
   const runPull = async () => {
-    if (firestoreRealtimeConnected) return;
+    if (!forceRefresh && firestoreRealtimeConnected) return;
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       emitSyncStatus({ state: 'offline' });
       return;
@@ -1926,7 +1963,7 @@ async function pullFromFirestore(
               timestamp: data?._syncedAt || data?.updatedAt || data?.createdAt || new Date().toISOString(),
             });
           });
-          applyFirestoreCollectionBatch(colName, entries);
+          applyFirestoreCollectionBatch(colName, entries, { fromServer: !snap.metadata.fromCache });
         })
       );
       emitSyncStatus({
@@ -1948,18 +1985,28 @@ async function pullFromFirestore(
   return firestorePullInFlight;
 }
 
+let firestoreReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
 function connectFirestoreRealtime(): void {
   const db = firestoreDb;
   if (!db) return;
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    firestoreRealtimeConnected = false;
     emitSyncStatus({ state: 'offline' });
     return;
+  }
+
+  if (firestoreReconnectTimer) {
+    clearTimeout(firestoreReconnectTimer);
+    firestoreReconnectTimer = null;
   }
 
   void (async () => {
     const authOk = await ensureFirebaseAuthReady();
     if (!authOk) {
+      firestoreRealtimeConnected = false;
       emitSyncStatus({ state: 'reconnecting' });
+      firestoreReconnectTimer = setTimeout(() => connectFirestoreRealtime(), 5000);
       return;
     }
 
@@ -1979,7 +2026,10 @@ function connectFirestoreRealtime(): void {
         const unsub = onSnapshot(
           query(collection(db, colName)),
           (snapshot) => {
-            firestoreRealtimeConnected = true;
+            const fromServer = !snapshot.metadata.fromCache;
+            if (fromServer) {
+              firestoreRealtimeConnected = true;
+            }
             const changes = snapshot.docChanges();
             if (changes.length > 0) {
               const entries: Array<{ type: 'set' | 'delete'; docId: string; data?: any; timestamp: string }> = [];
@@ -2001,16 +2051,25 @@ function connectFirestoreRealtime(): void {
                   });
                 }
               }
-              applyFirestoreCollectionBatch(colName, entries);
+              applyFirestoreCollectionBatch(colName, entries, { fromServer });
             }
-            emitSyncStatus({
-              state: loadSyncOutbox().length > 0 ? 'syncing' : 'live',
-              lastSyncedAt: new Date().toISOString(),
-            });
+            if (fromServer) {
+              emitSyncStatus({
+                state: loadSyncOutbox().length > 0 ? 'syncing' : 'live',
+                lastSyncedAt: new Date().toISOString(),
+              });
+            }
           },
           (err) => {
             console.warn(`Firestore realtime listener error (${colName}):`, err);
+            firestoreRealtimeConnected = false;
             emitSyncStatus({ state: 'reconnecting' });
+            if (!firestoreReconnectTimer) {
+              firestoreReconnectTimer = setTimeout(() => {
+                firestoreReconnectTimer = null;
+                connectFirestoreRealtime();
+              }, 5000);
+            }
           }
         );
         firestoreUnsubs.push(unsub);
@@ -2103,8 +2162,27 @@ async function flushSyncOutbox(): Promise<void> {
       const head = queue[0];
       const ok = await sendSingleCloudPacket(head.packet);
       if (!ok) {
+        const isOnline = typeof navigator === 'undefined' || navigator.onLine;
+        const nextAttempts = (head.attempts || 0) + 1;
+        // Prevent a single permanently-invalid packet (e.g., >1MB Firestore doc) from
+        // wedging the entire sync outbox forever while online.
+        if (isOnline && nextAttempts >= 5) {
+          console.error(
+            'Dropping un-syncable outbox packet after 5 failed attempts to unblock sync queue:',
+            head.packet?.collectionName,
+            head.packet?.docId
+          );
+          const cleaned = loadSyncOutbox().filter((item) => item.mutationId !== head.mutationId);
+          saveSyncOutbox(cleaned);
+          queue = cleaned;
+          continue;
+        }
+        const updated = loadSyncOutbox().map((item) =>
+          item.mutationId === head.mutationId ? { ...item, attempts: nextAttempts } : item
+        );
+        saveSyncOutbox(updated);
         emitSyncStatus({
-          state: typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'reconnecting',
+          state: isOnline ? 'reconnecting' : 'offline',
         });
         break;
       }
@@ -3147,7 +3225,7 @@ export const FirestoreEngine = {
   async forceCloudSync(): Promise<void> {
     emitSyncStatus({ state: 'syncing' });
     const empMap = readLocalCollection<any>('employees');
-    if (!isSessionUserStrictAdmin(empMap)) {
+    if (!isFirebaseFirestoreEnabled && !isSessionUserStrictAdmin(empMap)) {
       // Ask any online Admin browser to refresh released KPIs & Leave Summary PDFs if older attachments expired
       void sendSingleCloudPacket({
         type: 'SYNC_REQUEST',
@@ -3157,7 +3235,14 @@ export const FirestoreEngine = {
     }
     await flushSyncOutbox();
     memoryCollectionStore.clear();
-    await pullCloudEventLog('full');
+    if (isFirebaseFirestoreEnabled) {
+      await pullFromFirestore('full', true);
+      if (!firestoreRealtimeConnected) {
+        connectFirestoreRealtime();
+      }
+    } else {
+      await pullCloudEventLog('full');
+    }
     ALL_COLLECTION_NAMES.forEach((colName) => notifyCollectionListeners(colName));
   },
 

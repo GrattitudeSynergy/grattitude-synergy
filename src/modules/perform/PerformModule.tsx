@@ -88,7 +88,10 @@ export const PerformModule: React.FC<{
   const isIntern = PermissionsService.isIntern(currentEmployee);
   const isAdmin = PermissionsService.isAdmin(currentEmployee);
   const isCEO = PermissionsService.isCEO(currentEmployee);
-  const isManager = PermissionsService.isManager(currentEmployee);
+  const [employees, setEmployees] = useState<Employee[]>([]);
+  const isManager =
+    PermissionsService.isManager(currentEmployee) ||
+    PermissionsService.getDirectReports(currentEmployee, employees).length > 0;
 
   const [activeTab, setActiveTab] = useState<string>(
     isIntern ? 'intern-track' : 'my-scorecard'
@@ -100,7 +103,6 @@ export const PerformModule: React.FC<{
     setSelectedQuarter(quarter);
   }, [quarter]);
 
-  const [employees, setEmployees] = useState<Employee[]>([]);
   const [kpiMasters, setKpiMasters] = useState<PerformKpiMaster[]>([]);
   const [scorecards, setScorecards] = useState<PerformScorecard[]>([]);
   const [gradeConfig, setGradeConfig] =
@@ -129,6 +131,8 @@ export const PerformModule: React.FC<{
     'employee' | 'manager' | 'ceo' | 'admin'
   >('employee');
   const [managerStageFilter, setManagerStageFilter] = useState<string>('ALL');
+  const [managerQuarterFilter, setManagerQuarterFilter] = useState<'ALL' | Quarter>('ALL');
+  const [ceoQuarterFilter, setCeoQuarterFilter] = useState<'ALL' | Quarter>('ALL');
   const [reviewingScorecard, setReviewingScorecard] =
     useState<PerformScorecard | null>(null);
   const [reviewMode, setReviewMode] = useState<'manager' | 'ceo'>('manager');
@@ -211,13 +215,17 @@ export const PerformModule: React.FC<{
     );
   };
 
-  // Filter assigned & released scorecards for current fiscal cycle (exclude unassigned Admin drafts and reversed releases)
-  const cycleScorecards = scorecards.filter(
+  // All released scorecards for the active fiscal year (across Q1–Q4)
+  const fyReleasedScorecards = scorecards.filter(
     (sc) =>
       !sc.isAdminDraft &&
       sc.kpiReleased !== false &&
-      sc.fiscalYear === fiscalYear &&
-      sc.quarter === selectedQuarter
+      sc.fiscalYear === fiscalYear
+  );
+
+  // Filter assigned & released scorecards for current fiscal cycle & selected quarter
+  const cycleScorecards = fyReleasedScorecards.filter(
+    (sc) => sc.quarter === selectedQuarter
   );
 
   const myScorecardId = `${currentEmployee.id}_${fiscalYear}_${selectedQuarter}`;
@@ -776,6 +784,62 @@ export const PerformModule: React.FC<{
     setNewCommentText('');
   };
 
+  // Team scorecards for Manager Team Hub (direct reports across all quarters of the fiscal year)
+  const teamScorecards = fyReleasedScorecards
+    .filter((sc) => {
+      const isDirectReport =
+        isAdmin ||
+        isCEO ||
+        PermissionsService.isReportingManagerOfRequest(
+          currentEmployee,
+          {
+            employeeId: sc.employeeId,
+            employeeName: sc.employeeName,
+            reportingManagerId: sc.reportingManagerId,
+          },
+          employees
+        );
+      const matchesQuarter =
+        managerQuarterFilter === 'ALL' || sc.quarter === managerQuarterFilter;
+      const matchesStage =
+        managerStageFilter === 'ALL' || sc.status === managerStageFilter;
+      return isDirectReport && matchesQuarter && matchesStage;
+    })
+    .sort((a, b) => {
+      const rank = (s: AppraisalLifecycleStatus) =>
+        s === 'Submitted to Manager'
+          ? 0
+          : s === 'Manager Review'
+          ? 1
+          : s === 'CEO Reviewed'
+          ? 2
+          : s === 'Draft'
+          ? 3
+          : 4;
+      const diff = rank(a.status) - rank(b.status);
+      if (diff !== 0) return diff;
+      return a.employeeName.localeCompare(b.employeeName) || a.quarter.localeCompare(b.quarter);
+    });
+
+  // CEO Executive Matrix scorecards (across all quarters of the fiscal year)
+  const ceoScorecards = fyReleasedScorecards
+    .filter((sc) => ceoQuarterFilter === 'ALL' || sc.quarter === ceoQuarterFilter)
+    .sort((a, b) => {
+      const rank = (s: AppraisalLifecycleStatus) =>
+        s === 'Manager Review'
+          ? 0
+          : s === 'CEO Reviewed'
+          ? 1
+          : s === 'Submitted to Manager'
+          ? 2
+          : s === 'Draft'
+          ? 3
+          : 4;
+      const diff = rank(a.status) - rank(b.status);
+      if (diff !== 0) return diff;
+      return a.employeeName.localeCompare(b.employeeName) || a.quarter.localeCompare(b.quarter);
+    });
+
   // Build Role-Tailored Tabs
   const tabs = [
     ...(!isIntern
@@ -793,7 +857,7 @@ export const PerformModule: React.FC<{
             id: 'manager-hub',
             label: 'Manager Team Hub',
             icon: <Users className="w-3.5 h-3.5" />,
-            badge: cycleScorecards.length,
+            badge: teamScorecards.length,
           },
         ]
       : []),
@@ -803,6 +867,7 @@ export const PerformModule: React.FC<{
             id: 'ceo-executive',
             label: 'CEO Executive Calibration',
             icon: <Award className="w-3.5 h-3.5" />,
+            badge: ceoScorecards.length,
           },
         ]
       : []),
@@ -835,25 +900,6 @@ export const PerformModule: React.FC<{
         ]
       : []),
   ];
-
-  // Team scorecards for Manager Team Hub (direct reports only — resolves against current Employee Directory reportingManagerId)
-  const teamScorecards = cycleScorecards.filter((sc) => {
-    const isDirectReport =
-      isAdmin ||
-      isCEO ||
-      PermissionsService.isReportingManagerOfRequest(
-        currentEmployee,
-        {
-          employeeId: sc.employeeId,
-          employeeName: sc.employeeName,
-          reportingManagerId: sc.reportingManagerId,
-        },
-        employees
-      );
-    const matchesStage =
-      managerStageFilter === 'ALL' || sc.status === managerStageFilter;
-    return isDirectReport && matchesStage;
-  });
 
   const isPerformLockedForMe = PermissionsService.isPerformLockedForViewer(
     currentEmployee,
@@ -1474,9 +1520,22 @@ export const PerformModule: React.FC<{
       {activeTab === 'manager-hub' && isManager && (
         <Card
           title="Manager Team Hub — Scorecards, Target Setting & 1:1 Reviews"
-          subtitle={`Review direct report self-evaluations for ${fiscalYear} (${selectedQuarter}), assign Manager Scores (out of ${MAX_SCORE}, hidden from employee), and submit to CEO.`}
+          subtitle={`Review direct report self-evaluations for ${fiscalYear} (${
+            managerQuarterFilter === 'ALL' ? 'All Quarters Q1–Q4' : managerQuarterFilter
+          }), assign Manager Scores (out of ${MAX_SCORE}, hidden from employee), and submit to CEO.`}
           action={
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={managerQuarterFilter}
+                onChange={(e) => setManagerQuarterFilter(e.target.value as 'ALL' | Quarter)}
+                className="px-3 py-1.5 text-xs font-bold border border-neutral-300 rounded-lg bg-white"
+              >
+                <option value="ALL">All Quarters (Q1–Q4)</option>
+                <option value="Q1">Q1</option>
+                <option value="Q2">Q2</option>
+                <option value="Q3">Q3</option>
+                <option value="Q4">Q4</option>
+              </select>
               <select
                 value={managerStageFilter}
                 onChange={(e) => setManagerStageFilter(e.target.value)}
@@ -1495,12 +1554,12 @@ export const PerformModule: React.FC<{
           {teamScorecards.length === 0 ? (
             <EmptyState
               title="No Team Scorecards Found for Selected Filter"
-              description="Once Admin releases KPIs for this quarter, your team's scorecards will appear here."
+              description="Once Admin releases KPIs for your direct reports, their scorecards will appear here."
             />
           ) : (
             <Table
               headers={[
-                'Employee',
+                'Employee & Quarter',
                 'Level & Dept',
                 'Lifecycle Stage',
                 `Self Score (/${MAX_SCORE})`,
@@ -1517,8 +1576,11 @@ export const PerformModule: React.FC<{
                 return (
                   <tr key={sc.id} className="hover:bg-neutral-50">
                     <td className="px-4 py-3">
-                      <div className="text-xs font-bold text-neutral-900">
-                        {sc.employeeName}
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-xs font-bold text-neutral-900">
+                          {sc.employeeName}
+                        </span>
+                        <Badge variant="info">{sc.quarter}</Badge>
                       </div>
                       <div className="text-[11px] font-mono text-neutral-500">
                         {sc.employeeEcode}
@@ -1608,9 +1670,24 @@ export const PerformModule: React.FC<{
       {activeTab === 'ceo-executive' && (
         <Card
           title="CEO Final Evaluation & Final Score Release Matrix"
-          subtitle={`Organization-wide scorecards for ${fiscalYear} (${selectedQuarter}). Review self & manager scores (out of ${MAX_SCORE}), assign CEO Final Scores, and click "Release Final Score" to publish to employees.`}
+          subtitle={`Organization-wide scorecards for ${fiscalYear} (${
+            ceoQuarterFilter === 'ALL' ? 'All Quarters Q1–Q4' : ceoQuarterFilter
+          }). Review self & manager scores (out of ${MAX_SCORE}), assign CEO Final Scores, and click "Release Final Score" to publish to employees.`}
+          action={
+            <select
+              value={ceoQuarterFilter}
+              onChange={(e) => setCeoQuarterFilter(e.target.value as 'ALL' | Quarter)}
+              className="px-3 py-1.5 text-xs font-bold border border-neutral-300 rounded-lg bg-white"
+            >
+              <option value="ALL">All Quarters (Q1–Q4)</option>
+              <option value="Q1">Q1</option>
+              <option value="Q2">Q2</option>
+              <option value="Q3">Q3</option>
+              <option value="Q4">Q4</option>
+            </select>
+          }
         >
-          {cycleScorecards.length === 0 ? (
+          {ceoScorecards.length === 0 ? (
             <EmptyState
               title="No Organizational Scorecards in Current Cycle"
               description="Once scorecards are initialized and reviewed, they appear here for CEO final evaluation and release."
@@ -1618,7 +1695,7 @@ export const PerformModule: React.FC<{
           ) : (
             <Table
               headers={[
-                'Employee & E-Code',
+                'Employee & Quarter',
                 'Department & Level',
                 'Lifecycle Stage',
                 `Self (/${MAX_SCORE})`,
@@ -1627,7 +1704,7 @@ export const PerformModule: React.FC<{
                 'Executive Controls',
               ]}
             >
-              {cycleScorecards.map((sc) => {
+              {ceoScorecards.map((sc) => {
                 const selfW = calculateRoleWeightedScore(sc.items, 'self', sc.status);
                 const mgrHasAny = sc.items.some((i) => getCleanManagerScore(i) !== null);
                 const mgrW = mgrHasAny
@@ -1640,8 +1717,11 @@ export const PerformModule: React.FC<{
                 return (
                   <tr key={sc.id} className="hover:bg-neutral-50">
                     <td className="px-4 py-3">
-                      <div className="text-xs font-bold text-neutral-900">
-                        {sc.employeeName}
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-xs font-bold text-neutral-900">
+                          {sc.employeeName}
+                        </span>
+                        <Badge variant="info">{sc.quarter}</Badge>
                       </div>
                       <div className="text-[11px] font-mono text-neutral-500">
                         {sc.employeeEcode}
