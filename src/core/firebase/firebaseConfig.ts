@@ -727,14 +727,53 @@ function saveDeletedDocTimestamps(map: Record<string, number>): void {
 const memoryCollectionStore = new Map<string, Record<string, any>>();
 const pendingLocalStorageTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
+// Heavy collections (>4.5 MB total of base64 PDFs, screenshots, attendance & logs) are cached
+// natively in Firestore's IndexedDB persistentLocalCache (GBs of quota) instead of Chrome's
+// 5 MB localStorage limit — preventing QuotaExceededError from breaking sync & outbox clearing.
+const HEAVY_INDEXEDDB_ONLY_COLLECTIONS = new Set([
+  'showup_documents',
+  'showup_leave_requests',
+  'showup_wfh_requests',
+  'showup_attendance',
+  'showup_salary_slips',
+  'showup_payslips',
+  'audit_logs',
+  'notifications',
+]);
+
+function evictHeavyCollectionsFromLocalStorage(): void {
+  if (typeof localStorage === 'undefined') return;
+  for (const colName of HEAVY_INDEXEDDB_ONLY_COLLECTIONS) {
+    try {
+      localStorage.removeItem(`${STORAGE_PREFIX}${colName}`);
+    } catch {
+      // Ignore
+    }
+  }
+}
+
+if (typeof window !== 'undefined' && firestoreDb) {
+  evictHeavyCollectionsFromLocalStorage();
+}
+
 function flushCollectionToLocalStorage(collectionName: string): void {
+  // When Firestore IndexedDB persistence is active, skip writing heavy collections to 5MB localStorage
+  if (firestoreDb && HEAVY_INDEXEDDB_ONLY_COLLECTIONS.has(collectionName)) {
+    return;
+  }
   const map = memoryCollectionStore.get(collectionName);
   if (!map) return;
   try {
     localStorage.setItem(`${STORAGE_PREFIX}${collectionName}`, JSON.stringify(map));
   } catch (e) {
-    // QuotaExceededError fallback: keep full payloads in memoryCollectionStore and
-    // persist a trimmed copy (preserving Leave Calculation Summary PDFs) in localStorage
+    // Self-heal QuotaExceededError by evicting heavy keys and retrying once
+    evictHeavyCollectionsFromLocalStorage();
+    try {
+      localStorage.setItem(`${STORAGE_PREFIX}${collectionName}`, JSON.stringify(map));
+      return;
+    } catch {
+      // Keep full data in memoryCollectionStore + Firestore IndexedDB cache
+    }
     if (collectionName === 'showup_documents') {
       try {
         const trimmed: Record<string, any> = {};
@@ -1216,24 +1255,45 @@ interface QueuedOutboxPacket {
   attempts?: number;
 }
 
+let memorySyncOutbox: QueuedOutboxPacket[] | null = null;
+
 function loadSyncOutbox(): QueuedOutboxPacket[] {
+  if (memorySyncOutbox !== null) {
+    return [...memorySyncOutbox];
+  }
   try {
     const raw = localStorage.getItem(SYNC_OUTBOX_KEY);
-    if (!raw) return [];
+    if (!raw) {
+      memorySyncOutbox = [];
+      return [];
+    }
     const arr = JSON.parse(raw);
-    return Array.isArray(arr) ? arr : [];
+    memorySyncOutbox = Array.isArray(arr) ? arr : [];
+    return [...memorySyncOutbox];
   } catch {
+    memorySyncOutbox = [];
     return [];
   }
 }
 
 function saveSyncOutbox(items: QueuedOutboxPacket[]): void {
+  // Keep at most 200 pending entries to protect localStorage quota
+  const trimmed = items.length > 200 ? items.slice(items.length - 200) : [...items];
+  memorySyncOutbox = trimmed;
   try {
-    // Keep at most 200 pending entries to protect localStorage quota
-    const trimmed = items.length > 200 ? items.slice(items.length - 200) : items;
+    if (trimmed.length === 0) {
+      // removeItem NEVER throws QuotaExceededError even if storage is tight
+      localStorage.removeItem(SYNC_OUTBOX_KEY);
+      return;
+    }
     localStorage.setItem(SYNC_OUTBOX_KEY, JSON.stringify(trimmed));
   } catch {
-    // Ignore storage quota errors on outbox persistence
+    evictHeavyCollectionsFromLocalStorage();
+    try {
+      localStorage.setItem(SYNC_OUTBOX_KEY, JSON.stringify(trimmed));
+    } catch {
+      // Memory outbox remains authoritative
+    }
   }
 }
 
@@ -2998,6 +3058,12 @@ function applyCentralStateToLocal(state: {
 export async function synchronizeWithCentralDatabase(): Promise<void> {
   if (typeof window === 'undefined') return;
 
+  // 0. Attach Firestore real-time listeners immediately so live updates start streaming
+  // without waiting for full cold-start pulls of heavy collections.
+  if (isFirebaseFirestoreEnabled && !centralSyncInitialized) {
+    connectFirestoreRealtime();
+  }
+
   // 1. Flush any pending offline mutations & replay full Central Cloud Event Log over HTTPS
   void flushSyncOutbox();
   await pullCloudEventLog('full');
@@ -3057,7 +3123,9 @@ export async function synchronizeWithCentralDatabase(): Promise<void> {
     centralSyncInitialized = true;
 
     if (isFirebaseFirestoreEnabled) {
-      connectFirestoreRealtime();
+      if (firestoreUnsubs.length === 0) {
+        connectFirestoreRealtime();
+      }
     } else if (isSupabaseConfigured && supabase) {
       connectSupabaseRealtime();
     }
