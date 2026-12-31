@@ -16,6 +16,10 @@ import {
   Eye,
   EyeOff,
   Save,
+  Paperclip,
+  Download,
+  FileText,
+  X,
 } from 'lucide-react';
 import {
   Card,
@@ -74,6 +78,7 @@ import type {
   PerformQuarterlyWeightageConfig,
   PerformLockConfig,
   PerformComment,
+  PerformCommentAttachment,
   AppraisalLifecycleStatus,
 } from '../../core/types';
 
@@ -157,6 +162,10 @@ export const PerformModule: React.FC<{
     title: string;
   } | null>(null);
   const [newCommentText, setNewCommentText] = useState('');
+  const [pendingChatAttachments, setPendingChatAttachments] = useState<
+    PerformCommentAttachment[]
+  >([]);
+  const [postingComment, setPostingComment] = useState(false);
 
   useEffect(() => {
     const u1 = FirestoreEngine.subscribeCollection<Employee>(
@@ -342,6 +351,7 @@ export const PerformModule: React.FC<{
         updatedAt: nowIso,
       };
       await FirestoreEngine.setDocument('perform_scorecards', sc.id, updated);
+      await syncJustificationsToChat(updated, itemsToSave, 'employee');
       setHasUnsavedDraft(false);
       if (!silent) {
         showToast(
@@ -512,6 +522,7 @@ export const PerformModule: React.FC<{
     };
 
     await FirestoreEngine.setDocument('perform_scorecards', sc.id, updated);
+    await syncJustificationsToChat(updated, workingItems, 'employee');
     setHasUnsavedDraft(false);
     await AuditService.log({
       action: 'SCORECARD_SUBMITTED_TO_MANAGER',
@@ -553,6 +564,7 @@ export const PerformModule: React.FC<{
       updatedAt: new Date().toISOString(),
     };
     await FirestoreEngine.setDocument('perform_scorecards', sc.id, updated);
+    await syncJustificationsToChat(updated, updated.items, 'manager');
     setReviewingScorecard(updated);
     showToast(
       'success',
@@ -588,6 +600,7 @@ export const PerformModule: React.FC<{
     };
 
     await FirestoreEngine.setDocument('perform_scorecards', sc.id, updated);
+    await syncJustificationsToChat(updated, updated.items, 'manager');
     await AuditService.log({
       action: 'SCORECARD_MANAGER_REVIEWED',
       actor: currentEmployee,
@@ -646,6 +659,7 @@ export const PerformModule: React.FC<{
     };
 
     await FirestoreEngine.setDocument('perform_scorecards', sc.id, updated);
+    await syncJustificationsToChat(updated, updated.items, 'ceo');
     await AuditService.log({
       action: 'SCORECARD_CEO_CALIBRATED',
       actor: currentEmployee,
@@ -698,6 +712,7 @@ export const PerformModule: React.FC<{
     };
 
     await FirestoreEngine.setDocument('perform_scorecards', sc.id, updated);
+    await syncJustificationsToChat(updated, updated.items, 'ceo');
     await AuditService.log({
       action: 'SCORECARD_FINAL_RELEASED',
       actor: currentEmployee,
@@ -767,21 +782,133 @@ export const PerformModule: React.FC<{
     setOverrideReason('');
   };
 
+  /**
+   * Logs new or updated per-KPI justifications (Employee, Manager, or CEO) into that KPI's
+   * chat thread (`perform_comments`) so the chat records every justification chronologically.
+   */
+  const syncJustificationsToChat = async (
+    sc: PerformScorecard,
+    items: PerformScorecardItem[],
+    role: 'employee' | 'manager' | 'ceo'
+  ) => {
+    const entryType: PerformComment['entryType'] =
+      role === 'employee'
+        ? 'employee_justification'
+        : role === 'manager'
+        ? 'manager_justification'
+        : 'ceo_justification';
+
+    for (const item of items) {
+      const rawText =
+        role === 'employee'
+          ? item.selfJustification
+          : role === 'manager'
+          ? item.managerComments
+          : item.ceoComments;
+      const trimmed = (rawText || '').trim();
+      if (!trimmed) continue;
+
+      const existingSameRole = comments
+        .filter(
+          (c) =>
+            c.scorecardId === sc.id &&
+            c.kpiId === item.kpiId &&
+            c.entryType === entryType
+        )
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+      if (existingSameRole[0]?.message.trim() === trimmed) {
+        continue;
+      }
+
+      const c: PerformComment = {
+        id: `just_${role}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        scorecardId: sc.id,
+        kpiId: item.kpiId,
+        authorId: currentEmployee.id,
+        authorName: currentEmployee.name,
+        authorRole: currentEmployee.role,
+        entryType,
+        message: trimmed,
+        createdAt: new Date().toISOString(),
+      };
+      await FirestoreEngine.setDocument('perform_comments', c.id, c);
+    }
+  };
+
+  const MAX_CHAT_ATTACHMENT_BYTES = 650 * 1024; // 650 KB per file to stay well under Firestore 1MB doc limit
+
+  const handleSelectChatAttachments = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (files.length === 0) return;
+
+    const loaded: PerformCommentAttachment[] = [];
+    for (const file of files) {
+      if (file.size > MAX_CHAT_ATTACHMENT_BYTES) {
+        showToast(
+          'error',
+          'Attachment Too Large',
+          `"${file.name}" is ${Math.round(
+            file.size / 1024
+          )} KB. Maximum allowed size per chat attachment is 650 KB.`
+        );
+        continue;
+      }
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Failed to read file'));
+        reader.readAsDataURL(file);
+      });
+      loaded.push({
+        id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        name: file.name,
+        mimeType: file.type || 'application/octet-stream',
+        sizeBytes: file.size,
+        dataUrl,
+      });
+    }
+
+    if (loaded.length > 0) {
+      setPendingChatAttachments((prev) => [...prev, ...loaded]);
+    }
+  };
+
   const handleAddComment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeChatKpi || !newCommentText.trim()) return;
-    const c: PerformComment = {
-      id: `cmt_${Date.now()}`,
-      scorecardId: activeChatKpi.scorecardId,
-      kpiId: activeChatKpi.kpiId,
-      authorId: currentEmployee.id,
-      authorName: currentEmployee.name,
-      authorRole: currentEmployee.role,
-      message: newCommentText.trim(),
-      createdAt: new Date().toISOString(),
-    };
-    await FirestoreEngine.setDocument('perform_comments', c.id, c);
-    setNewCommentText('');
+    if (!activeChatKpi) return;
+    const trimmed = newCommentText.trim();
+    if (!trimmed && pendingChatAttachments.length === 0) return;
+
+    setPostingComment(true);
+    try {
+      const c: PerformComment = {
+        id: `cmt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        scorecardId: activeChatKpi.scorecardId,
+        kpiId: activeChatKpi.kpiId,
+        authorId: currentEmployee.id,
+        authorName: currentEmployee.name,
+        authorRole: currentEmployee.role,
+        entryType: 'comment',
+        message:
+          trimmed ||
+          `Shared ${pendingChatAttachments.length} attachment${
+            pendingChatAttachments.length === 1 ? '' : 's'
+          }`,
+        ...(pendingChatAttachments.length > 0
+          ? { attachments: pendingChatAttachments }
+          : {}),
+        createdAt: new Date().toISOString(),
+      };
+      await FirestoreEngine.setDocument('perform_comments', c.id, c);
+      setNewCommentText('');
+      setPendingChatAttachments([]);
+    } finally {
+      setPostingComment(false);
+    }
   };
 
   // Team scorecards for Manager Team Hub (direct reports across all quarters of the fiscal year)
@@ -2186,41 +2313,15 @@ export const PerformModule: React.FC<{
                       <td className="px-3 py-2.5 text-xs font-mono font-bold">
                         {formatScoreOutOf5(cleanSelf, 1)}
                       </td>
-                      <td className="px-3 py-2.5">
-                        <input
-                          type="number"
-                          min={0}
-                          max={MAX_SCORE}
-                          step="0.1"
-                          placeholder={`0–${MAX_SCORE}`}
-                          value={cleanMgr !== null ? cleanMgr : ''}
-                          onChange={(e) => {
-                            const raw = e.target.value;
-                            const val =
-                              raw === ''
-                                ? null
-                                : Math.max(
-                                    0,
-                                    Math.min(MAX_SCORE, Number(raw))
-                                  );
-                            handleUpdateScorecardItem(
-                              reviewingScorecard,
-                              item.kpiId,
-                              { managerScore: val }
-                            );
-                          }}
-                          className="w-20 px-2 py-1 text-xs font-mono border border-neutral-300 rounded-lg"
-                        />
-                      </td>
-                      {showCeoCols && (
-                        <td className="px-3 py-2.5">
+                      <td className="px-3 py-2.5 min-w-[200px]">
+                        <div className="space-y-1.5">
                           <input
                             type="number"
                             min={0}
                             max={MAX_SCORE}
                             step="0.1"
                             placeholder={`0–${MAX_SCORE}`}
-                            value={cleanCeo !== null ? cleanCeo : ''}
+                            value={cleanMgr !== null ? cleanMgr : ''}
                             onChange={(e) => {
                               const raw = e.target.value;
                               const val =
@@ -2233,11 +2334,67 @@ export const PerformModule: React.FC<{
                               handleUpdateScorecardItem(
                                 reviewingScorecard,
                                 item.kpiId,
-                                { ceoScore: val }
+                                { managerScore: val }
                               );
                             }}
-                            className="w-20 px-2 py-1 text-xs font-mono border border-emerald-300 rounded-lg"
+                            className="w-20 px-2 py-1 text-xs font-mono border border-neutral-300 rounded-lg"
                           />
+                          <input
+                            type="text"
+                            value={item.managerComments || ''}
+                            onChange={(e) =>
+                              handleUpdateScorecardItem(
+                                reviewingScorecard,
+                                item.kpiId,
+                                { managerComments: e.target.value }
+                              )
+                            }
+                            placeholder="Manager justification..."
+                            className="w-full px-2 py-1 text-[11px] border border-neutral-300 rounded-lg"
+                          />
+                        </div>
+                      </td>
+                      {showCeoCols && (
+                        <td className="px-3 py-2.5 min-w-[200px]">
+                          <div className="space-y-1.5">
+                            <input
+                              type="number"
+                              min={0}
+                              max={MAX_SCORE}
+                              step="0.1"
+                              placeholder={`0–${MAX_SCORE}`}
+                              value={cleanCeo !== null ? cleanCeo : ''}
+                              onChange={(e) => {
+                                const raw = e.target.value;
+                                const val =
+                                  raw === ''
+                                    ? null
+                                    : Math.max(
+                                        0,
+                                        Math.min(MAX_SCORE, Number(raw))
+                                      );
+                                handleUpdateScorecardItem(
+                                  reviewingScorecard,
+                                  item.kpiId,
+                                  { ceoScore: val }
+                                );
+                              }}
+                              className="w-20 px-2 py-1 text-xs font-mono border border-emerald-300 rounded-lg"
+                            />
+                            <input
+                              type="text"
+                              value={item.ceoComments || ''}
+                              onChange={(e) =>
+                                handleUpdateScorecardItem(
+                                  reviewingScorecard,
+                                  item.kpiId,
+                                  { ceoComments: e.target.value }
+                                )
+                              }
+                              placeholder="CEO justification..."
+                              className="w-full px-2 py-1 text-[11px] border border-emerald-300 rounded-lg"
+                            />
+                          </div>
                         </td>
                       )}
                       <td className="px-3 py-2.5">
@@ -2460,66 +2617,264 @@ export const PerformModule: React.FC<{
       {/* MODAL: Inline KPI Chat & Scorecard Comments Thread */}
       <Modal
         isOpen={Boolean(activeChatKpi)}
-        onClose={() => setActiveChatKpi(null)}
-        size="md"
+        onClose={() => {
+          setActiveChatKpi(null);
+          setPendingChatAttachments([]);
+        }}
+        size="lg"
         title={activeChatKpi?.title || 'Scorecard Discussion Thread'}
-        subtitle="Real-time inline KPI chat & appraisal feedback thread (perform_comments)."
+        subtitle="Complete KPI chat thread showing Employee, Manager & CEO justifications, comments, and file attachments."
       >
-        {activeChatKpi && (
-          <div className="space-y-4">
-            <div className="max-h-72 overflow-y-auto space-y-2.5 p-3 bg-neutral-50 border border-neutral-200 rounded-lg">
-              {comments
-                .filter(
-                  (c) =>
-                    c.scorecardId === activeChatKpi.scorecardId &&
-                    (activeChatKpi.kpiId
-                      ? c.kpiId === activeChatKpi.kpiId
-                      : !c.kpiId)
-                )
-                .map((c) => (
-                  <div
-                    key={c.id}
-                    className="p-2.5 bg-white border border-neutral-200 rounded-lg text-xs"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="font-bold text-neutral-900">
-                        {c.authorName} ({c.authorRole})
-                      </span>
-                      <span className="text-[10px] text-neutral-400">
-                        {new Date(c.createdAt).toLocaleTimeString()}
-                      </span>
-                    </div>
-                    <p className="text-neutral-700 mt-1">{c.message}</p>
+        {activeChatKpi && (() => {
+          const chatScorecard =
+            (reviewingScorecard?.id === activeChatKpi.scorecardId
+              ? reviewingScorecard
+              : null) ||
+            scorecards.find((s) => s.id === activeChatKpi.scorecardId) ||
+            null;
+
+          const chatKpiItem =
+            activeChatKpi.kpiId && chatScorecard
+              ? (myScorecard?.id === chatScorecard.id && selfDraftItems
+                  ? selfDraftItems.find((i) => i.kpiId === activeChatKpi.kpiId)
+                  : null) ||
+                chatScorecard.items.find((i) => i.kpiId === activeChatKpi.kpiId) ||
+                null
+              : null;
+
+          const threadComments = comments
+            .filter(
+              (c) =>
+                c.scorecardId === activeChatKpi.scorecardId &&
+                (activeChatKpi.kpiId
+                  ? c.kpiId === activeChatKpi.kpiId
+                  : !c.kpiId)
+            )
+            .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+
+          const empJust = (chatKpiItem?.selfJustification || '').trim();
+          const mgrJust = (chatKpiItem?.managerComments || '').trim();
+          const ceoJust = (chatKpiItem?.ceoComments || '').trim();
+
+          return (
+            <div className="space-y-4">
+              {/* Pinned 3-Role Justifications Summary for This KPI */}
+              {activeChatKpi.kpiId && (
+                <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2">
+                  <div className="text-[11px] font-extrabold uppercase tracking-wider text-slate-600">
+                    Justifications for This KPI (Employee • Manager • CEO)
                   </div>
-                ))}
-              {comments.filter(
-                (c) =>
-                  c.scorecardId === activeChatKpi.scorecardId &&
-                  (activeChatKpi.kpiId
-                    ? c.kpiId === activeChatKpi.kpiId
-                    : !c.kpiId)
-              ).length === 0 && (
-                <div className="text-center text-xs text-neutral-400 py-6">
-                  No messages in this thread yet. Start the conversation below.
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                    <div className="p-2.5 bg-white border border-sky-200 rounded-lg">
+                      <div className="text-[10px] font-extrabold uppercase text-sky-700 mb-1">
+                        Employee Justification
+                      </div>
+                      <p className="text-xs text-neutral-800 whitespace-pre-wrap break-words">
+                        {empJust || (
+                          <span className="text-neutral-400 italic">
+                            Not provided yet
+                          </span>
+                        )}
+                      </p>
+                    </div>
+                    <div className="p-2.5 bg-white border border-indigo-200 rounded-lg">
+                      <div className="text-[10px] font-extrabold uppercase text-indigo-700 mb-1">
+                        Manager Justification
+                      </div>
+                      <p className="text-xs text-neutral-800 whitespace-pre-wrap break-words">
+                        {mgrJust || (
+                          <span className="text-neutral-400 italic">
+                            Not provided yet
+                          </span>
+                        )}
+                      </p>
+                    </div>
+                    <div className="p-2.5 bg-white border border-emerald-200 rounded-lg">
+                      <div className="text-[10px] font-extrabold uppercase text-emerald-700 mb-1">
+                        CEO Justification
+                      </div>
+                      <p className="text-xs text-neutral-800 whitespace-pre-wrap break-words">
+                        {ceoJust || (
+                          <span className="text-neutral-400 italic">
+                            Not provided yet
+                          </span>
+                        )}
+                      </p>
+                    </div>
+                  </div>
                 </div>
               )}
-            </div>
 
-            <form onSubmit={handleAddComment} className="flex gap-2">
-              <input
-                type="text"
-                required
-                value={newCommentText}
-                onChange={(e) => setNewCommentText(e.target.value)}
-                placeholder="Write a comment or KPI note..."
-                className="flex-1 px-3 py-2 text-xs border border-neutral-300 rounded-lg"
-              />
-              <Button type="submit" variant="primary" size="sm">
-                Post
-              </Button>
-            </form>
-          </div>
-        )}
+              {/* Chronological Chat & Justification History */}
+              <div className="max-h-80 overflow-y-auto space-y-2.5 p-3 bg-neutral-50 border border-neutral-200 rounded-xl">
+                {threadComments.map((c) => {
+                  const badgeInfo =
+                    c.entryType === 'employee_justification'
+                      ? { label: 'Employee Justification', cls: 'bg-sky-50 text-sky-700 border-sky-200' }
+                      : c.entryType === 'manager_justification'
+                      ? { label: 'Manager Justification', cls: 'bg-indigo-50 text-indigo-700 border-indigo-200' }
+                      : c.entryType === 'ceo_justification'
+                      ? { label: 'CEO Justification', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' }
+                      : null;
+
+                  return (
+                    <div
+                      key={c.id}
+                      className="p-3 bg-white border border-neutral-200 rounded-lg text-xs space-y-1.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-bold text-neutral-900">
+                            {c.authorName}
+                          </span>
+                          <span className="text-[10px] font-semibold text-neutral-500">
+                            ({c.authorRole})
+                          </span>
+                          {badgeInfo && (
+                            <span
+                              className={`px-1.5 py-0.5 text-[10px] font-bold rounded border ${badgeInfo.cls}`}
+                            >
+                              {badgeInfo.label}
+                            </span>
+                          )}
+                        </div>
+                        <span className="text-[10px] text-neutral-400 font-mono">
+                          {new Date(c.createdAt).toLocaleString()}
+                        </span>
+                      </div>
+
+                      {c.message && (
+                        <p className="text-neutral-700 whitespace-pre-wrap break-words leading-relaxed">
+                          {c.message}
+                        </p>
+                      )}
+
+                      {Array.isArray(c.attachments) && c.attachments.length > 0 && (
+                        <div className="pt-1.5 flex flex-wrap gap-2">
+                          {c.attachments.map((att) => {
+                            const isImg = att.mimeType.startsWith('image/');
+                            return (
+                              <div
+                                key={att.id}
+                                className="border border-neutral-200 rounded-lg p-2 bg-neutral-50 max-w-xs"
+                              >
+                                {isImg && (
+                                  <a
+                                    href={att.dataUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="block mb-1.5"
+                                  >
+                                    <img
+                                      src={att.dataUrl}
+                                      alt={att.name}
+                                      className="max-h-36 rounded border border-neutral-200 object-contain"
+                                    />
+                                  </a>
+                                )}
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="flex items-center gap-1.5 min-w-0">
+                                    <FileText className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                                    <span className="text-[11px] font-semibold text-neutral-800 truncate">
+                                      {att.name}
+                                    </span>
+                                    <span className="text-[10px] text-neutral-400 shrink-0">
+                                      ({Math.max(1, Math.round(att.sizeBytes / 1024))} KB)
+                                    </span>
+                                  </div>
+                                  <a
+                                    href={att.dataUrl}
+                                    download={att.name}
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-bold text-sky-700 bg-sky-50 border border-sky-200 rounded hover:bg-sky-100 shrink-0"
+                                  >
+                                    <Download className="w-3 h-3" />
+                                    Download
+                                  </a>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+
+                {threadComments.length === 0 && (
+                  <div className="text-center text-xs text-neutral-400 py-6">
+                    No chat messages or attachments yet. Justifications entered above are shown automatically, and you can post comments or attach files below.
+                  </div>
+                )}
+              </div>
+
+              {/* Pending Attachment Pills */}
+              {pendingChatAttachments.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {pendingChatAttachments.map((att) => (
+                    <span
+                      key={att.id}
+                      className="inline-flex items-center gap-1.5 px-2 py-1 text-[11px] font-semibold bg-sky-50 text-sky-800 border border-sky-200 rounded-lg"
+                    >
+                      <Paperclip className="w-3 h-3 shrink-0" />
+                      <span className="max-w-[180px] truncate">{att.name}</span>
+                      <span className="text-[10px] text-sky-600">
+                        ({Math.max(1, Math.round(att.sizeBytes / 1024))} KB)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPendingChatAttachments((prev) =>
+                            prev.filter((a) => a.id !== att.id)
+                          )
+                        }
+                        className="text-sky-700 hover:text-rose-600 cursor-pointer"
+                        title="Remove attachment"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              {/* Message & Attachment Composer */}
+              <form onSubmit={handleAddComment} className="flex items-center gap-2">
+                <label
+                  title="Attach file (Image, PDF, Excel, Word — max 650 KB each)"
+                  className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-semibold text-neutral-700 bg-neutral-100 hover:bg-neutral-200 border border-neutral-300 rounded-lg cursor-pointer shrink-0 transition-colors"
+                >
+                  <Paperclip className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Attach</span>
+                  <input
+                    type="file"
+                    multiple
+                    accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt"
+                    onChange={handleSelectChatAttachments}
+                    className="hidden"
+                  />
+                </label>
+                <input
+                  type="text"
+                  value={newCommentText}
+                  onChange={(e) => setNewCommentText(e.target.value)}
+                  placeholder="Write a comment, justification note, or attach proof..."
+                  className="flex-1 px-3 py-2 text-xs border border-neutral-300 rounded-lg"
+                />
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="sm"
+                  disabled={
+                    postingComment ||
+                    (!newCommentText.trim() && pendingChatAttachments.length === 0)
+                  }
+                >
+                  {postingComment ? 'Posting...' : 'Post'}
+                </Button>
+              </form>
+            </div>
+          );
+        })()}
       </Modal>
     </div>
   );

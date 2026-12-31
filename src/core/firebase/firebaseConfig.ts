@@ -739,6 +739,7 @@ const HEAVY_INDEXEDDB_ONLY_COLLECTIONS = new Set([
   'showup_payslips',
   'audit_logs',
   'notifications',
+  'perform_comments',
 ]);
 
 function evictHeavyCollectionsFromLocalStorage(): void {

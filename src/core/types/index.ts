@@ -227,6 +227,7 @@ export interface PerformScorecardItem {
   selfScoreEntered?: boolean; // Distinguishes genuine 0-5 entries from legacy auto-prefilled 100 scores
   selfJustification?: string;
   managerComments?: string;
+  ceoComments?: string;
 }
 
 export interface PerformScorecard {
@@ -278,6 +279,14 @@ export interface PerformGradeConfig {
   updatedAt: string;
 }
 
+export interface PerformCommentAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  sizeBytes: number;
+  dataUrl: string;
+}
+
 export interface PerformComment {
   id: string;
   scorecardId: string;
@@ -285,7 +294,9 @@ export interface PerformComment {
   authorId: string;
   authorName: string;
   authorRole: CorporateRole;
+  entryType?: 'comment' | 'employee_justification' | 'manager_justification' | 'ceo_justification';
   message: string;
+  attachments?: PerformCommentAttachment[];
   createdAt: string;
 }
 
